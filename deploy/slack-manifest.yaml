@@ -1,0 +1,30 @@
+display_information:
+  name: Agents
+features:
+  bot_user:
+    display_name: agents
+    always_online: true
+  slash_commands:
+    - command: /agents
+      description: 에이전트 설정
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - groups:history
+      - channels:read
+      - groups:read
+      - chat:write
+      - chat:write.customize
+      - files:write
+      - files:read
+      - commands
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.channels
+      - message.groups
+  interactivity:
+    is_enabled: true
+  socket_mode_enabled: true

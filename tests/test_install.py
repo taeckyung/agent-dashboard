@@ -1,0 +1,125 @@
+"""A fresh install: an empty home, no config.yaml, no Slack packages. The server must start and serve the board.
+
+Run: python3 tests/test_install.py
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent
+FAILED = []
+
+
+def check(name, ok):
+    print(("PASS " if ok else "FAIL ") + name, flush=True)
+    if not ok:
+        FAILED.append(name)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# Imports of the Slack packages fail, as on a machine where only the web part is installed.
+BLOCK_SLACK = """
+import sys, runpy
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("slack_bolt", "slack_sdk", "aiohttp"):
+            raise ImportError(f"blocked: {name}")
+sys.meta_path.insert(0, Block())
+sys.argv = ["agent-dashboard", *sys.argv[1:]]
+runpy.run_module("agent_dashboard", run_name="__main__")
+"""
+
+
+def get(port, path="/"):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5) as res:
+            return res.status, res.read().decode()
+    except OSError:
+        return None, ""
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-install-"))
+    try:
+        home, bin_dir = tmp / "home", tmp / "bin"
+        home.mkdir()
+        bin_dir.mkdir()
+        fake = bin_dir / "claude"
+        fake.write_text("#!/bin/sh\necho '{\"type\": \"result\", \"result\": \"ok\"}'\n")
+        fake.chmod(0o755)
+        data = home / ".agent-dashboard"
+        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("AGENT_DASHBOARD_HOME", None)
+        port = free_port()
+        proc = subprocess.Popen([sys.executable, "-c", BLOCK_SLACK, "serve", "--port", str(port)], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            status, page = None, ""
+            for _ in range(100):
+                status, page = get(port)
+                if status or proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            check("server starts with an empty home, no config.yaml and no Slack packages", status == 200)
+            check("the board page is served", "<html" in page.lower())
+            check("data lives in ~/.agent-dashboard", data.is_dir() and (data / "agents.json").is_file())
+            check("default roles are seeded", any((data / "agents").glob("*.md")))
+            check("no config.yaml is written", not (data / "config.yaml").exists())
+            check("nothing is written next to the code", not list(SRC.glob("agent_dashboard/*state.json")))
+            check("H5: the data folder is the owner's alone", os.name == "nt" or data.stat().st_mode & 0o077 == 0)
+        finally:
+            proc.kill()
+            out = proc.communicate()[0]
+        if FAILED:
+            print(out[-3000:])
+
+        custom = tmp / "custom"
+        env2 = {**env, "AGENT_DASHBOARD_HOME": str(custom)}
+        port = free_port()
+        proc = subprocess.Popen([sys.executable, "-c", BLOCK_SLACK, "serve", "--port", str(port)], cwd=tmp, env=env2, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            status = None
+            for _ in range(100):
+                status, _ = get(port)
+                if status or proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            check("AGENT_DASHBOARD_HOME moves the data folder", status == 200 and (custom / "agents.json").is_file())
+        finally:
+            proc.kill()
+            proc.communicate()
+
+        example = tmp / "example"
+        example.mkdir()
+        shutil.copy(SRC / "config.example.yaml", example / "config.yaml")
+        turn = "import agent_dashboard.engine as e; print(e.store.LEAD); print(e.system_prompt(e.store.LEAD, list(e.store.AGENTS))[:40])"
+        done = subprocess.run([sys.executable, "-c", turn], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(example)}, capture_output=True, text=True)
+        check("H2: config.example.yaml copied as it is gives a working lead with its role file", done.returncode == 0 and done.stdout.split("\n")[0] == "planner" and (example / "agents" / "planner.md").is_file())
+        bare = tmp / "bare"
+        bare.mkdir()
+        (bare / "config.yaml").write_text("lead: boss\nagents:\n  boss:\n    tools: Read\n")
+        done = subprocess.run([sys.executable, "-c", turn], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(bare)}, capture_output=True, text=True)
+        check("H2: agents from config.yaml without role files still get a system prompt", done.returncode == 0 and "boss" in done.stdout)
+
+        probe = "import sys, agent_dashboard.store as s; print(s.CLAUDE)"
+        out = subprocess.run([sys.executable, "-c", probe], cwd=tmp, env=env, capture_output=True, text=True).stdout.strip()
+        check("claude is found on PATH when no claude_bin is set", out == str(fake))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED")
+    sys.exit(1 if FAILED else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,784 @@
+"""Exercise app.js in a real browser: a made-up session page, every request answered here, nothing else running.
+
+Run: python tests/test_app_browser.py   (needs the playwright package and its chromium; skipped without them)
+"""
+
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SRC))
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    print("SKIP: playwright is not installed")
+    sys.exit(0)
+
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+os.environ.setdefault("AGENT_DASHBOARD_HOME", tempfile.mkdtemp(prefix="agent-dashboard-browser-"))
+Path(os.environ["AGENT_DASHBOARD_HOME"], "settings.json").write_text('{"language": "ko", "setup_done": true}')  # the checks read Korean words
+from agent_dashboard import pages  # noqa: E402
+from agent_dashboard import push  # noqa: E402
+from agent_dashboard.i18n import js_words  # noqa: E402
+from agent_dashboard.styles import CSS  # noqa: E402
+
+pages.SLACK_IMPORT = True  # an install where the Slack front ran: the sidebar offers the import
+
+PATH = "/t/general/2026-11-29_1.1"
+failed = []
+
+
+def check(name, ok):
+    print(("PASS " if ok else "FAIL ") + name)
+    if not ok:
+        failed.append(name)
+
+
+def session(lines, side=None):
+    """A session page shaped like the one pages.py serves: the talk, the dock and the input box."""
+    msgs = "".join(f'<div data-k="{i}" data-h="h{i}"><div class="msg"><p>{text}</p></div></div>' for i, text in enumerate(lines))
+    side = side or (
+        '<div class="side"><div class="ws"><a class="new" href="/?topic=general#say">새 세션</a></div><a class="it foot" href="/skills"><span class="nm">스킬</span></a>'
+        '<a class="it foot2" href="/import"><span class="nm">Slack에서 가져오기</span></a>'
+        '<button class="it foot2" id="push" type="button" hidden>알림 켜기</button></div>'
+    )
+    return (
+        f'<!doctype html><html data-t="{pages.esc(js_words())}"><head><meta charset="utf-8"><style>{CSS}</style></head><body class="page-thread"><div class="app">{side}'
+        f'<div class="main"><div class="scroll" style="display:flex;flex-direction:column">'
+        f'<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1">{msgs}</div><div id="working"></div><div id="dock"></div>'
+        f'<form class="composer" method="post" action="{PATH}/say"><div class="atts"></div><div class="menu" hidden></div><input type="file" name="files" hidden>'
+        f'<textarea name="text"></textarea><button class="btn txt mic" type="button" hidden>🎤</button><button class="send">↑</button><button class="stop" formaction="{PATH}/stop" formnovalidate>■</button></form></div></div></div><script src="/app.js"></script></body></html>'
+    )
+
+
+def real_dock_page():
+    item = {"key": "3:0", "kind": pages.QUESTION, "speaker": "개발자", "question": "웹 서버 재시작을 어떻게 할까요? 진행 중인 작업이 끊길 수 있음",
+            "options": ["1분 뒤 재시작 예약(진행 중인 웹 작업은 끊김)", "직접 터미널에서 재시작"]}
+    thread = {"url": PATH, "web": True, "id": "x", "pending": [item]}
+    return (
+        f'<!doctype html><html data-t="{pages.esc(js_words())}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>{CSS}</style></head>'
+        f'<body class="page-main"><div class="app"><div class="main"><div class="scroll"><div class="msgs" id="thread" data-open=""></div><div id="working"></div>'
+        f'<div id="dock">{pages.dock(thread)}</div>{pages.composer(PATH + "/say", "답하거나 이어서 지시")}</div></div></div><script src="/app.js"></script></body></html>'
+    )
+
+
+def phone_page(kind):
+    """A whole page as pages.py makes it: the sidebar (home) or a session's talk with its head and input box (main)."""
+    talk = "".join(f'<div class="msg"><span class="av">기</span><div><div class="l1"><span class="nm">기획자</span></div><div class="body">메시지 {i} {"긴 줄 " * 30}</div></div></div>' for i in range(30))
+    tabs = '<a class="tab on" href="#">대화</a><a class="tab" href="#">흐름</a>'
+    pill = '<form class="starform"><button class="starbtn">☆</button></form><span id="pill" class="pill">완료</span>'
+    main = f'<div class="main">{pages.head("# general", "세션 제목", tabs, pill)}<div class="msgs" id="thread" data-open="">{talk}</div><div id="working"></div><div id="dock"></div>{pages.composer(PATH + "/say", "답하거나 이어서 지시")}</div>'
+    return pages.page("t", kind, [pages.side([], ["general", "research"]), main])
+
+
+def file_page(shown, kind="텍스트"):
+    """A session's talk with a file under a message in the middle, and the file in the panel when shown, as pages.py makes them."""
+    thread = {"url": "/phone-file"}
+    info = {"n": 0, "name": "notes.pdf" if kind == "PDF" else "notes.txt", "kind": kind, "size": 2048, "pages": 3}
+    talk = "".join(f'<div class="msg"><span class="av">기</span><div><div class="body">메시지 {i} {"긴 줄 " * 30}</div>{pages.file_chips(thread, [info]) if i == 15 else ""}</div></div>' for i in range(30))
+    main = f'<div class="main">{pages.head("# general", "세션 제목", "", "")}<div class="msgs" id="thread" data-open="">{talk}</div><div id="working"></div><div id="dock"></div>{pages.composer("/phone-file/say", "답하거나 이어서 지시")}</div>'
+    columns = [pages.side([], ["general"]), main] + ([pages.file_pane(thread, info, ("파일 내용", False), "/phone-file")] if shown else [])
+    return pages.page("t", "pane" if shown else "main", columns)
+
+
+def side_threads(extra=()):
+    """Sessions of two topics for the real sidebar: the one at /side is open, the other topic's one leads to the list page."""
+    row = lambda tid, topic, url, title: {"id": tid, "channel": topic, "url": url, "title": title, "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False}
+    return [row("s1", "general", "/side", "지금 보는 세션"), row("s2", "general", "/side-x", "같은 주제 다른 세션"), row("r1", "research", "/side-list", "다른 주제 세션"), *extra]
+
+
+def side_page(list_page=False):
+    """A page with the sidebar as pages.py makes it, the general topic chosen and its first session open."""
+    html = session(Handler.lines, Handler.side or pages.side(side_threads(), ["general", "research"], "general", "s1"))
+    html = html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width">', 1)  # a phone lays it out at its own width
+    return html.replace('id="thread"', 'id="list"') if list_page else html
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Answers the page's requests: the session, the form that adds a line, and a live channel that is never ready."""
+    lines = []
+    version = ""  # what the live channel answers; "" while it has nothing new
+    page_reads = 0  # page images of a PDF asked for
+    push_key = ""  # the server's push key; "" as on an address without push
+    posted = []  # the paths the forms were sent to
+    side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, code, body=b"", kind="text/html; charset=utf-8", **headers):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/app.js":
+            return self.answer(200, (SRC / "agent_dashboard" / "app.js").read_bytes(), "text/javascript")
+        if path == PATH:
+            return self.answer(200, session(Handler.lines).encode())
+        if path == "/":  # a topic: its new-session box
+            return self.answer(200, session([]).replace(f'action="{PATH}/say"', 'action="/new"').replace('id="thread"', 'id="list"').encode())
+        if path == "/real":  # the sidebar exactly as pages.py makes it
+            return self.answer(200, session(Handler.lines, pages.side([], ["general"])).replace(f"{PATH}/", "/real/").encode())
+        if path in ("/skills", "/import"):
+            return self.answer(200, f'<!doctype html><html><body><div class="app"><div class="main"><h1>{path}</h1></div></div></body></html>'.encode())
+        if path == "/tools":
+            return self.answer(200, tools_page().encode())
+        if path == "/mobile":  # the dock and the input box exactly as pages.py makes them, a question with long choices waiting
+            return self.answer(200, real_dock_page().encode())
+        if path in ("/phone-main", "/phone-home", "/phone-inbox"):
+            return self.answer(200, phone_page(path[7:]).encode())
+        if path.startswith("/phone-file/file/0/page/"):  # a PDF page drawn as an image
+            Handler.page_reads += 1
+            return self.answer(200, push.icon(192), "image/png")
+        if path == "/phone-file":  # ?f=0: the file in the panel
+            return self.answer(200, file_page("f=0" in self.path, "PDF" if "pdf=1" in self.path else "텍스트").encode())
+        if path == "/phone-list":  # a list page: no live channel, looked at again every 2s
+            return self.answer(200, phone_page("main").replace('id="thread"', 'id="list"').encode())
+        if path == "/answer":  # the input box opened to answer one question
+            return self.answer(200, real_dock_page().replace(pages.composer(PATH + "/say", "답하거나 이어서 지시"), pages.composer(PATH + "/say", "답하거나 이어서 지시", answering={"key": "3:0", "question": "재시작할까요?"})).encode())
+        if path in ("/side", "/side-list"):
+            return self.answer(200, side_page(path == "/side-list").encode())
+        if path == "/badge":  # a sidebar counting three sessions with replies not yet seen
+            return self.answer(200, session(Handler.lines, '<div class="side" data-unread="3"></div>').encode())
+        if path == "/push/key":
+            return self.answer(200, json.dumps({"key": Handler.push_key} if Handler.push_key else {}).encode(), "application/json")
+        if path == "/sw.js":
+            return self.answer(200, b"", "text/javascript")
+        if path.endswith("/live") and Handler.version and f"v={Handler.version}&" not in self.path:
+            items = [[str(i), f"h{i}", f'<div class="msg"><p>{text}</p></div>'] for i, text in enumerate(Handler.lines)]
+            data = {"v": Handler.version, "items": items, "dock": "", "working": "", "status": "", "need": False, "side": Handler.side, "title": ""}
+            return self.answer(200, json.dumps(data).encode(), "application/json")
+        self.answer(503 if path.endswith("/live") else 404)  # the live channel retries after a second
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        Handler.posted.append(self.path)
+        if self.path == PATH + "/stop":
+            return self.answer(303, Location=PATH)
+        if self.path == "/phone-file/say":
+            return self.answer(303, Location="/phone-file")  # as web.py answers: back to the session, without the panel
+        if self.path == PATH + "/edit":
+            return self.answer(303, Location="/tools")
+        if self.path == PATH + "/say":
+            Handler.lines.append("내가 보낸 메시지")
+            return self.answer(303, Location=PATH)  # as web.py answers: back to the session
+        self.answer(404)
+
+
+def tools_page():
+    """A session's talk as pages.py draws it: an agent's reply with a code block, and a message of mine that can be edited."""
+    thread = {"url": PATH, "web": True, "steps": {}, "pending": [], "dismissed": []}
+    mine = {"speaker": "사용자", "text": "원래 지시\n둘째 줄", "summary": "원래 지시", "targets": [], "kind": "지시", "time": "2026-11-29 10:00"}
+    reply = {"speaker": "기획자", "text": "설명\n\n```\nprint('a < b')\n  들여쓴 줄\n```", "summary": "설명", "targets": [], "kind": "최종 응답", "time": "2026-11-29 10:01"}
+    thread["entries"] = [mine, reply]
+    talk = "".join(f'<div data-k="m{i}" data-h="h{i}">{pages.message(i, e, thread, full=i == 1)}</div>' for i, e in enumerate(thread["entries"]))
+    return session([]).replace('<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1"></div>', f'<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1">{talk}</div>')
+
+
+def message_tools(browser, origin):
+    """The icons on the messages: copying a code block, and editing a message of mine in place."""
+    context = browser.new_context(viewport={"width": 1200, "height": 700})
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    page = context.new_page()
+    page.goto(origin + "/tools")
+    page.mouse.move(0, 0)
+    mine, reply = page.locator("#thread .msg").nth(0), page.locator("#thread .msg").nth(1)
+    tools, body = mine.locator(".tools"), mine.locator(".body")
+    shown = lambda: page.evaluate("el => getComputedStyle(el).opacity", tools.element_handle()) == "1"
+    raw = mine.locator("a.raw")
+    box, below, at, text, link = mine.bounding_box(), reply.bounding_box()["y"], tools.bounding_box(), body.bounding_box(), raw.bounding_box()
+    check("the raw-text link sits at the lower left of the message, under its text, shown without a hover", link["y"] >= text["y"] + text["height"] - 1 and abs(link["x"] - text["x"]) < 2 and raw.is_visible())
+    check("the branch and edit icons sit on the same lower line, right after the raw-text link", abs((at["y"] + at["height"] / 2) - (link["y"] + link["height"] / 2)) < 2 and at["x"] > link["x"] + link["width"] - 1)
+    check("the top line no longer holds the raw-text link or the icons", mine.locator(".l1 a.raw, .l1 .tools").count() == 0)
+    check("the icons are hidden until the message is hovered", not shown())
+    mine.hover()
+    page.wait_for_timeout(100)
+    check("hovering the message shows its icons", shown() and mine.locator("button.branch").is_visible() and mine.locator("button.edit").is_visible())
+    check("hovering keeps the message's height and the next message where it was", mine.bounding_box()["height"] == box["height"] and reply.bounding_box()["y"] == below)
+    page.mouse.move(0, 0)
+    copy = page.locator("pre.code").locator("xpath=..").locator("button.copy")
+    check("a code block has a copy icon with no text", copy.count() == 1 and copy.inner_text().strip() == "" and copy.locator("svg").count() == 1)
+    copy.click()
+    page.wait_for_timeout(200)
+    check("the copy icon puts the code block's text on the clipboard", page.evaluate("navigator.clipboard.readText()") == "print('a < b')\n  들여쓴 줄")
+    edit, form = page.locator("button.edit"), page.locator("form.editform")
+    check("a message of mine has an edit icon with no text, its form hidden; a reply has none", edit.count() == 1 and edit.inner_text().strip() == "" and not form.is_visible())
+    edit.click()
+    check("the edit icon opens the message in place, holding the original", form.is_visible() and form.locator("textarea").input_value() == "원래 지시\n둘째 줄" and not page.locator(".msg.editing > div > .body").is_visible())
+    room = mine.locator(".foot").bounding_box()["height"]
+    check("while the form is open the branch and edit icons are gone, so a click cannot drop what is being typed; their row keeps its room", not mine.locator("button.branch").is_visible() and not edit.is_visible() and room >= 26)
+    page.locator("form.editform button.cancel").click()
+    check("cancel puts the message back as it was", not form.is_visible() and page.locator(".msg .body").first.is_visible())
+    edit.click()
+    form.locator("textarea").fill("고친 지시")
+    Handler.posted = []
+    form.locator("button.ok").click()
+    page.wait_for_function("!document.querySelector('form.editform')?.dataset.busy")
+    page.wait_for_timeout(300)
+    check("sending the edit posts it to /edit", Handler.posted == [PATH + "/edit"])
+    page.close()
+    context.close()
+
+
+def at_bottom(page):
+    return page.evaluate("(() => { const b = document.getElementById('thread'); return b.scrollHeight - b.scrollTop - b.clientHeight < 2; })()")
+
+
+def scroll_on_send(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines = [f"메시지 {i} " + "긴 줄 " * 40 for i in range(40)]
+    page.goto(origin + PATH)
+    page.wait_for_function("document.getElementById('thread').scrollHeight > document.getElementById('thread').clientHeight")
+    check("a long talk opens at its bottom", at_bottom(page))
+    page.fill("textarea", "새 지시")
+    page.click("button.send")
+    page.wait_for_function("document.body.innerText.includes('내가 보낸 메시지')")
+    check("after sending from the bottom, the talk is at the bottom and my message is in view", at_bottom(page))
+    page.evaluate("document.getElementById('thread').scrollTop = 0")
+    page.fill("textarea", "또 지시")
+    page.click("button.send")
+    page.wait_for_function("document.querySelectorAll('#thread > div').length === 42")
+    check("after sending while scrolled up, the talk is at the bottom too", at_bottom(page))
+    page.close()
+
+
+def scroll_on_receive(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.version = [f"메시지 {i} " + "긴 줄 " * 40 for i in range(40)], ""
+    page.goto(origin + PATH)
+    page.evaluate("document.getElementById('thread').scrollTop = 0")
+    Handler.lines.append("남의 메시지")
+    Handler.version = "2"
+    page.wait_for_function("document.querySelectorAll('#thread > div').length === 41")
+    check("another's message while I read further up leaves the talk where I am", page.evaluate("document.getElementById('thread').scrollTop") == 0)
+    page.evaluate("const b = document.getElementById('thread'); b.scrollTop = b.scrollHeight")
+    Handler.lines.append("남의 메시지 둘")
+    Handler.version = "3"
+    page.wait_for_function("document.querySelectorAll('#thread > div').length === 42")
+    check("another's message while I am at the bottom is followed", at_bottom(page))
+    Handler.version = ""
+    page.close()
+
+
+def new_session_focus(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines = ["메시지"]
+    page.goto(origin + PATH)
+    page.click("a.new")
+    page.wait_for_function("document.querySelector('form.composer')?.getAttribute('action') === '/new'")
+    check("the new-session button lands with the cursor in the input box", page.evaluate("document.activeElement === document.querySelector('form.composer textarea')"))
+    page.close()
+
+
+def settings(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.version = ["메시지"], ""
+    page.goto(origin + "/real")
+    theme = lambda: page.evaluate("document.documentElement.dataset.theme || 'light'")
+    background = lambda: page.evaluate("getComputedStyle(document.body).backgroundColor")
+    check("the settings are closed until asked for", not page.is_visible("#theme"))
+    light = background()
+    page.click("details.settings > summary")
+    check("opening the settings shows skills, the Slack import and the theme", page.is_visible("#theme") and page.is_visible('.settings a[href="/skills"]') and page.is_visible('.settings a[href="/import"]'))
+    check("the light theme is the one chosen at first", theme() == "light" and page.input_value("#theme") == "light")
+    page.select_option("#theme", "dark")
+    check("choosing the dark theme turns the page dark at once", theme() == "dark" and background() != light)
+    page.reload()
+    check("the theme chosen is kept after a reload", theme() == "dark" and page.input_value("#theme") == "dark" and background() != light)
+    page.click("details.settings > summary")
+    page.click('.settings a[href="/skills"]')
+    page.wait_for_function("document.querySelector('h1')?.textContent === '/skills'")
+    check("skills opens from the settings, the theme staying", theme() == "dark")
+    page.goto(origin + "/real")
+    accent = lambda: page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()")
+    seen = {(background(), accent())}
+    for name in ["darkmodern", "lightmodern", "monokai", "solarizeddark", "solarizedlight", "quietlight"]:
+        page.click("details.settings > summary")
+        page.select_option("#theme", name)
+        now = (background(), accent())
+        page.reload()
+        check(f"the VS Code theme {name} gives its own background and accent, kept after a reload",
+              now not in seen and theme() == name and page.input_value("#theme") == name and (background(), accent()) == now)
+        seen.add(now)
+    Handler.push_key = "BPublicKeyForTest"
+    page.goto(origin + "/real")
+    page.click("details.settings > summary")
+    page.wait_for_selector(".settings #push:not([hidden])")
+    check("where push works, the notification button is inside the settings with its state", page.inner_text(".settings #push") == "알림 켜기")
+    Handler.push_key = ""
+    is_open = lambda: page.evaluate("document.querySelector('details.settings').open")
+    def open_settings():
+        if not is_open():
+            page.click("details.settings > summary")
+    open_settings()
+    page.click("#thread")
+    check("a click outside closes the settings", not is_open())
+    open_settings()
+    page.select_option("#theme", "green")
+    page.keyboard.press("Escape")
+    check("Escape closes the settings, also right after a theme is chosen", not is_open())
+    open_settings()
+    page.click(".settings label")
+    check("a click inside the settings leaves them open", is_open())
+    page.evaluate("localStorage.clear()")
+    page.close()
+
+
+def stop_button(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.posted = ["메시지"], []
+    page.goto(origin + PATH)
+    page.evaluate("document.querySelector('form.composer').requestSubmit(document.querySelector('.stop'))")
+    page.wait_for_function("document.querySelector('.stop') && !document.querySelector('form.composer').dataset.busy")
+    page.wait_for_timeout(300)
+    check("the stop button is sent to /stop, not /say", Handler.posted == [PATH + "/stop"])
+    page.close()
+
+
+def app_badge(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script("window.badges = []; navigator.setAppBadge = n => (badges.push(n), Promise.resolve()); navigator.clearAppBadge = () => (badges.push(0), Promise.resolve());")
+    page.goto(origin + "/badge")
+    page.wait_for_function("window.badges.length > 0")
+    check("the app icon gets the sidebar's count of sessions not yet seen", page.evaluate("badges[badges.length - 1]") == 3)
+    page.goto(origin + PATH)
+    page.wait_for_function("window.badges.length > 0")
+    check("no session unseen clears the app icon", page.evaluate("badges[badges.length - 1]") == 0)
+    page.close()
+
+
+# A stand-in for the browser's speech recognition: the test says what was heard, or refuses the microphone.
+FAKE_SPEECH = """
+window.SpeechRecognition = class {
+  constructor() { window.rec = this; this.started = 0; }
+  start() { if (window.startThrows) throw new Error("InvalidStateError"); this.started++; if (window.denyMic) setTimeout(() => { this.onerror?.({ error: "not-allowed" }); this.onend?.(); }); }
+  stop() { setTimeout(() => this.onend?.()); }
+  abort() { this.onend?.(); }
+};
+window.hear = text => rec.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: true })] });
+"""
+
+
+def dictation(browser, origin):
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script(FAKE_SPEECH)
+    Handler.lines, Handler.version, Handler.posted = ["메시지"], "", []
+    page.goto(origin + PATH)
+    check("where the browser recognises speech, the microphone button is shown", page.is_visible(".mic"))
+    page.fill("textarea", "앞 뒤")
+    page.evaluate("document.querySelector('textarea').setSelectionRange(1, 1)")
+    page.click(".mic")
+    check("pressing the microphone starts dictation and the button shows it", page.evaluate("rec.started") == 1 and "on" in page.get_attribute(".mic", "class"))
+    page.evaluate("hear('가운데')")
+    check("what was heard goes in at the cursor, the text around it kept", page.input_value("textarea") == "앞 가운데 뒤")
+    page.evaluate("hear('끝')")
+    check("the next words follow the last ones", page.input_value("textarea") == "앞 가운데 끝 뒤")
+    page.click(".mic")
+    page.wait_for_function("!document.querySelector('.mic').classList.contains('on')")
+    check("pressing it again ends dictation", True)
+    page.wait_for_timeout(300)
+    check("dictated text is not sent by itself", Handler.posted == [])
+    page.evaluate("window.denyMic = true")
+    page.click(".mic")
+    page.wait_for_selector(".micnote")
+    check("a refused microphone says so beside the input box", "마이크" in page.inner_text(".micnote") and "on" not in page.get_attribute(".mic", "class"))
+    page.close()
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script(FAKE_SPEECH)
+    page.goto(origin + "/")  # the new-session box: no live channel, the page is looked at again every 2s
+    page.evaluate("window.box0 = document.querySelector('.mic')")
+    page.wait_for_timeout(4500)
+    check("an unchanged new-session page is not swapped just because the microphone button is shown", page.evaluate("window.box0 === document.querySelector('.mic')"))
+    page.click(".mic")
+    page.wait_for_timeout(4500)
+    check("on the new-session box dictation keeps going past the page's 2s refresh", "on" in page.get_attribute(".mic", "class"))
+    page.evaluate("hear('안녕하세요')")
+    page.click(".mic")
+    page.wait_for_function("!document.querySelector('.mic').classList.contains('on')")
+    page.wait_for_timeout(4500)
+    check("on the new-session box what was dictated is still there after dictation ends", page.input_value("textarea") == "안녕하세요")
+    page.fill("textarea", "타이핑한 글")
+    page.evaluate("document.activeElement.blur()")
+    page.wait_for_timeout(4500)
+    check("on the new-session box typed text is kept after the box loses focus", page.input_value("textarea") == "타이핑한 글")
+    page.close()
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script(FAKE_SPEECH + "window.startThrows = true;")
+    page.goto(origin + "/")
+    page.click(".mic")
+    check("a microphone that fails to start leaves the button off", "on" not in page.get_attribute(".mic", "class"))
+    page.evaluate("window.box1 = document.querySelector('.mic'); document.querySelector('.main').dataset.x = '1'")  # differs from the server's page: the next refresh swaps it
+    page.wait_for_timeout(4500)
+    check("a microphone that fails to start does not stop the new-session page's refresh", page.evaluate("window.box1 !== document.querySelector('.mic')"))
+    page.close()
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script("delete window.SpeechRecognition; delete window.webkitSpeechRecognition;")
+    page.goto(origin + PATH)
+    page.wait_for_timeout(200)
+    check("where the browser cannot recognise speech, the microphone button stays hidden", not page.is_visible(".mic"))
+    page.close()
+
+
+BOX = "(s => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, h: b.height, m: (b.top + b.bottom) / 2 }; })"
+
+
+def mobile(browser, origin):
+    page = browser.new_page(viewport={"width": 412, "height": 900})
+    page.add_init_script(FAKE_SPEECH)
+    page.goto(origin + "/mobile")
+    page.wait_for_selector(".mic:not([hidden])")
+    box = lambda selector: page.evaluate(f"{BOX}({selector!r})")
+    check("on a phone the waiting question has no sideways scroll", page.evaluate("(d => d.scrollWidth <= d.clientWidth)(document.querySelector('.dock'))"))
+    dock = box(".dock")
+    edges = page.evaluate("[...document.querySelectorAll('.dock .opt')].map(o => o.getBoundingClientRect().right)")
+    check("every choice fits inside the question box", all(r <= dock["r"] for r in edges))
+    title, close = box(".q .t"), box(".q .x")
+    check("the close button sits on the question's first line, at its right", close["t"] < title["b"] and close["l"] >= title["r"])
+    check("the choices come below the question and its close button", box(".dock .opt")["t"] >= max(title["b"], close["b"]))
+    check("the microphone is a line icon in the text colour, not an emoji",
+          page.evaluate("(m => !!m.querySelector('svg') && !/\\p{Extended_Pictographic}/u.test(m.textContent))(document.querySelector('.mic'))"))
+    check("on a phone attach, microphone and plan-first are at least 40px tall", all(box(s)["h"] >= 40 for s in (".composer .attach", ".composer .mic", ".composer .bar label:not(.attach)")))
+    tick, word = box(".composer input[type=checkbox]"), page.evaluate("(l => { const r = document.createRange(); r.selectNodeContents(l); const rs = [...r.getClientRects()].filter(x => x.width > 20); const b = rs[rs.length - 1]; return (b.top + b.bottom) / 2; })(document.querySelector('.composer .bar label:not(.attach)'))")
+    check("the plan-first box and its words share one middle line", abs(tick["m"] - word) <= 2)
+    page.screenshot(path=str(SRC / ".claude" / "tmp" / "mobile-412.png"))
+    page.close()
+
+
+def stalled_view():
+    """A session that stopped without an answer is not a question: it says it stopped, apart from the questions, with no answer box."""
+    stalled = {"key": "4:s", "kind": pages.STALLED, "speaker": "개발자", "targets": ["리뷰어"], "summary": "대기 표시를 붙였고 재시작을 예약했습니다.",
+               "question": "응답 없이 멈춤: 대기 표시를 붙였고 재시작을 예약했습니다.", "time": "2026-11-29 14:18"}
+    question = {"key": "3:0", "kind": pages.QUESTION, "speaker": "기획자", "question": "재시작할까요?", "options": [], "time": "2026-11-29 14:00"}
+    thread = {"url": PATH, "web": True, "id": "x", "title": "모바일", "channel": "general", "status": pages.WAITING, "pending": [stalled]}
+    dock = pages.dock(thread)
+    check("a stalled session alone does not count as a question to answer", "질문" not in dock and "멈춘 작업 1" in dock)
+    check("its line says whose turn stopped, and offers no answer box", "리뷰어 차례에서 멈춤" in dock and "직접 답하기" not in dock and 'class="q stalled"' in dock)
+    check("its pill says stopped, not waiting for an answer", pages.status_label(thread) == "멈춤")
+    both = {**thread, "pending": [question, stalled]}
+    dock = pages.dock(both)
+    check("beside a real question, the questions and the stalled work are counted apart", "답할 질문 1" in dock and "멈춘 작업 1" in dock and pages.status_label(both) == f"{pages.WAITING} 1")
+    rows = pages.inbox_rows([(thread, stalled)])
+    check("in the inbox it is marked as stopped work, not a question", 'class="q stalled"' in rows and '<span class="k">멈춤</span>' in rows and "리뷰어 차례에서 멈춤" in rows)
+    mine = {**stalled, "speaker": pages.USER, "targets": []}
+    check("an order of mine nobody took up says so", "내 메시지에 응답 없이 멈춤" in pages.dock({**thread, "pending": [mine]}))
+
+
+def drafts(browser, origin):
+    """What I was typing stays in its own session's box: after opening another page and coming back, after a reload; sent, it is gone."""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.version, Handler.posted = ["메시지"], "", []
+    page.goto(origin + PATH)
+    page.fill("textarea", "쓰던 글")
+    page.click('a[href="/skills"]')
+    page.wait_for_function("document.querySelector('h1')?.textContent === '/skills'")
+    page.go_back()
+    page.wait_for_selector("form.composer textarea")
+    page.wait_for_timeout(300)
+    check("typed words are back in the box after another page and the way back", page.input_value("textarea") == "쓰던 글")
+    page.reload()
+    page.wait_for_timeout(300)
+    check("typed words are back after a reload", page.input_value("textarea") == "쓰던 글")
+    page.goto(origin + "/")
+    page.wait_for_timeout(300)
+    check("another box (a new session) does not get them", page.input_value("textarea") == "")
+    page.goto(origin + PATH)
+    page.wait_for_timeout(300)
+    page.click("button.send")
+    page.wait_for_function("document.body.innerText.includes('내가 보낸 메시지')")
+    page.reload()
+    page.wait_for_timeout(300)
+    check("sent words are not brought back", page.input_value("textarea") == "")
+    page.fill("textarea", "\n".join(f"줄 {i}" for i in range(8)))
+    tall = page.evaluate("document.querySelector('textarea').clientHeight")
+    page.reload()
+    page.wait_for_timeout(300)
+    check(f"long words brought back get their full height back ({tall}px)", page.evaluate("(a => a.clientHeight >= a.scrollHeight - 2 && a.clientHeight >= " + str(tall - 2) + ")(document.querySelector('textarea'))"))
+    page.goto(origin + "/")  # a topic's list, looked at again every 2s
+    page.fill("textarea", "새 세션 초안")
+    page.evaluate("document.activeElement.blur(); window.app0 = document.querySelector('.app'); document.querySelector('.main').dataset.x = '1'")
+    page.wait_for_timeout(4500)
+    check("a draft kept in the new-session box does not stop the list being looked at again", page.evaluate("window.app0 !== document.querySelector('.app')") and page.input_value("textarea") == "새 세션 초안")
+    page.goto(origin + "/mobile")
+    page.fill("textarea", "일반 지시")
+    page.goto(origin + "/answer")
+    page.wait_for_timeout(300)
+    check("the box answering one question does not get the session's general draft", page.input_value("textarea") == "")
+    page.fill("textarea", "그 질문의 답")
+    page.goto(origin + "/mobile")
+    page.wait_for_timeout(300)
+    check("and the general box keeps its own", page.input_value("textarea") == "일반 지시")
+    page.evaluate("localStorage.clear()")
+    page.close()
+
+
+PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
+INSETS = {"top": 47, "bottom": 34, "left": 0, "right": 0}  # an iPhone held upright: the notch and the home indicator
+
+
+def insets(page, **edges):
+    """Make Chromium report the screen's safe-area insets, as an iPhone does under viewport-fit=cover."""
+    page.context.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride", {"insets": edges})
+
+
+IN_SIDE = "((x, y) => !!document.elementFromPoint(x, y)?.closest('.side'))"
+
+
+def drawer(page, at, w, h):
+    """The list of topics and sessions is a drawer from the left, over the talk, as in the Claude Code app."""
+    side_in = lambda x, y: page.evaluate(f"{IN_SIDE}({x}, {y})")
+    check(f"no search box on a phone {at}", not page.is_visible(".side .search input"))
+    dot = lambda: page.evaluate("getComputedStyle(document.querySelector('.head .menu-btn'), '::after').content") not in ("none", "normal")
+    check(f"with nothing waiting, the menu button carries no dot {at}", not dot())
+    page.evaluate("document.querySelector('.side > a[href=\"/\"]').insertAdjacentHTML('beforeend', '<span class=badge>2</span>')")  # a question came in
+    check(f"with something waiting, the menu button carries a dot, the drawer shut {at}", dot())
+    page.evaluate("document.querySelector('.side > a[href=\"/\"] .badge').remove()")
+    check(f"the drawer starts shut: the talk is not covered and takes the touches {at}", not page.is_visible(".side") and not side_in(30, h // 2))
+    page.click(".head .menu-btn")
+    page.wait_for_timeout(300)  # the slide
+    side = page.evaluate(f"{BOX}('.side')")
+    check(f"the menu button slides the drawer in from the left, over the talk {at}", side["l"] <= 1 and side["r"] < w and side_in(30, h // 2))
+    check(f"the open drawer lists the inbox and topics, each at least 44px tall {at}",
+          min(page.evaluate("[...document.querySelectorAll('.side .topic, .side .it.unread')].map(e => e.getBoundingClientRect().height)")) >= 44)
+    check(f"the dimmed talk beside the drawer is a tap target, so iOS Safari passes its tap on {at}",
+          page.evaluate("getComputedStyle(document.querySelector('.app'), '::after').cursor") == "pointer")
+    page.mouse.click(w - 15, h // 2)  # the dimmed talk beside the drawer
+    page.wait_for_timeout(300)
+    check(f"a tap beside the drawer shuts it {at}", not page.is_visible(".side") and not side_in(30, h // 2))
+    page.click(".head .menu-btn")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    check(f"Escape shuts the drawer {at}", not page.is_visible(".side"))
+
+
+def phone_talk(browser, origin, size):
+    """A talk at one phone size: full screen, input box at the bottom clear of the home indicator, everything thumb-sized."""
+    w, h = size["width"], size["height"]
+    ctx = browser.new_context(**{**PHONE, "viewport": size})
+    page = ctx.new_page()
+    page.add_init_script(FAKE_SPEECH)
+    page.goto(origin + "/phone-main")
+    page.wait_for_selector(".mic:not([hidden])")
+    box = lambda selector: page.evaluate(f"{BOX}({selector!r})")
+    at = f"at {w}x{h}"
+    meta = page.get_attribute('meta[name="viewport"]', "content")
+    check("the viewport reaches under the notch and resizes for the keyboard", "viewport-fit=cover" in meta and "interactive-widget=resizes-content" in meta)
+    check(f"a talk on a phone has no tab bar under it {at}", not page.is_visible(".tabbar"))
+    check(f"the input box sits at the bottom of the screen {at}", abs(box(".composer")["b"] - (h - 10)) <= 2)
+    check(f"a talk on a phone has no sideways scroll {at}", page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+    check(f"the input box text is 16px or more, so iOS does not zoom in {at}", page.evaluate("parseFloat(getComputedStyle(document.querySelector('.composer textarea')).fontSize)") >= 16)
+    small = [s for s in (".head .menu-btn", ".starbtn", ".tab", ".composer .attach", ".composer .mic", ".composer .bar label:not(.attach)", ".composer .send") if box(s)["h"] < 44]
+    check(f"back, star, tabs, input box buttons are at least 44px tall {at} {small}", not small)
+    check(f"with nobody working, the send-after-work button stays hidden {at}", not page.is_visible(".composer .cut"))
+    page.evaluate("document.getElementById('working').innerHTML = '<div class=working><div class=who><span class=pulse></span><b>개발자</b> 작업 중</div></div>'")
+    check(f"while an agent works, the send-after-work button shows, 44px tall {at}", page.is_visible(".composer .cut") and box(".composer .cut")["h"] >= 44)
+    stop = box(".composer .stop") if page.is_visible(".composer .stop") else None
+    check(f"while an agent works and the box is empty, the stop button is a 44px square at the thumb's corner {at}",
+          stop is not None and stop["h"] >= 44 and stop["r"] >= box(".composer")["r"] - 16 and stop["b"] >= h - 80)
+    page.evaluate("document.getElementById('working').innerHTML = ''")
+    check(f"the send button is a 44px square at the right end {at}", box(".composer .send")["h"] >= 44 and box(".composer .send")["r"] >= box(".composer")["r"] - 16)
+    drawer(page, at, w, h)
+    insets(page, **INSETS)
+    page.wait_for_timeout(100)
+    check(f"with a notch, the head starts below it {at}", box(".head .crumb")["t"] >= INSETS["top"])
+    check(f"with a home indicator, the input box ends above it {at}", box(".composer")["b"] <= h - INSETS["bottom"])
+    page.evaluate("document.querySelector('.main').insertAdjacentHTML('beforeend', '<ul class=flow-list><li>마지막 행</li></ul>')")
+    check(f"with a home indicator, the flow list ends with room for it {at}", page.evaluate("getComputedStyle(document.querySelector('.flow-list')).paddingBottom") == f"{INSETS['bottom']}px")
+    ctx.close()
+
+
+def phone(browser, origin):
+    """The phone layout, after the Claude Code app."""
+    for size in ({"width": 390, "height": 844}, {"width": 360, "height": 800}):
+        phone_talk(browser, origin, size)
+    ctx = browser.new_context(**PHONE)
+    page = ctx.new_page()
+    box = lambda selector: page.evaluate(f"{BOX}({selector!r})")
+    page.goto(origin + "/phone-main")
+    page.evaluate("document.documentElement.style.removeProperty('--app-h')")
+    page.set_viewport_size({"width": 390, "height": 500})  # the keyboard took the lower part of the screen
+    page.wait_for_function("document.documentElement.style.getPropertyValue('--app-h') === '500px'")
+    check("with the keyboard up, the page shrinks to what is left and the input box stays in view", box(".composer")["b"] <= 500)
+    page.set_viewport_size(PHONE["viewport"])
+    page.wait_for_function("document.documentElement.style.getPropertyValue('--app-h') === '844px'")
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 2})  # a pinch to read a table closer
+    page.wait_for_timeout(300)
+    check("a pinch zoom leaves the talk its full height", page.evaluate("document.documentElement.style.getPropertyValue('--app-h')") == "844px" and box(".main")["h"] >= 800)
+    cdp.send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1})
+    page.click(".head .menu-btn")
+    page.wait_for_timeout(300)
+    page.click('.side .topic a[href="/?topic=research"]')
+    page.wait_for_function("location.search === '?topic=research'")
+    page.wait_for_timeout(300)
+    check("choosing a topic in the drawer opens it and shuts the drawer", not page.is_visible(".side"))
+    page.goto(origin + "/phone-list")
+    page.click(".head .menu-btn")
+    page.evaluate("window.app0 = document.querySelector('.app'); document.querySelector('.main').dataset.x = '1'")  # differs from the server's page: the next look swaps it
+    page.wait_for_function("window.app0 !== document.querySelector('.app')", timeout=6000)
+    page.wait_for_timeout(300)
+    check("the list looked at again while the drawer is out leaves the drawer out", page.is_visible(".side"))
+    page.goto(origin + "/phone-home")
+    page.wait_for_timeout(300)
+    check("the home address opens with the drawer out over the inbox, no tab bar", page.is_visible(".side") and page.is_visible(".main") and not page.is_visible(".tabbar"))
+    insets(page, **INSETS)
+    page.wait_for_timeout(100)
+    check("with a notch, the drawer starts below it", box(".side .ws")["t"] >= INSETS["top"])
+    ctx.close()
+    ctx = browser.new_context(viewport={"width": 932, "height": 430}, is_mobile=True, has_touch=True)  # a big iPhone on its side: the wide layout
+    page = ctx.new_page()
+    page.goto(origin + "/phone-main")
+    insets(page, top=0, bottom=21, left=47, right=47)
+    page.wait_for_timeout(100)
+    lefts = page.evaluate("[...document.querySelectorAll('.side .it, .side .search input, .head h1, .composer')].map(e => e.getBoundingClientRect()).filter(r => r.width).map(r => [r.left, r.right])")
+    check("on its side, nothing sits under the notch at either edge", all(l >= 47 and r <= 932 - 47 for l, r in lefts))
+    ctx.close()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.goto(origin + "/phone-main")
+    check("on a wide screen the sidebar and its search stay as they were, no menu button",
+          page.is_visible(".side") and page.is_visible(".side .search input") and not page.is_visible(".head .menu-btn") and page.evaluate(f"{BOX}('.side')")["l"] == 0)
+    page.close()
+    ctx = browser.new_context(**PHONE)
+    page = ctx.new_page()
+    page.goto(origin + "/phone-file")
+    page.wait_for_selector("#thread .file")
+    page.evaluate("document.querySelector('#thread .file').scrollIntoView({block: 'center'})")
+    before = page.evaluate("document.getElementById('thread').scrollTop")
+    page.click("#thread .file")
+    page.wait_for_selector(".pane .x")
+    page.click(".pane .x")
+    page.wait_for_function("!document.querySelector('.pane') && document.getElementById('thread').clientHeight > 0")
+    page.wait_for_timeout(200)
+    after = page.evaluate("document.getElementById('thread').scrollTop")
+    check(f"on a phone, a file opened from the talk and closed leaves the talk where it was ({before} -> {after})", before > 0 and abs(after - before) <= 2)
+    page.goto(origin + "/phone-file?f=0&pdf=1")
+    page.wait_for_function("[...document.querySelectorAll('.pane img.page')].every(i => i.complete && i.naturalWidth > 0)")
+    shown = page.evaluate("[...document.querySelectorAll('.pane img.page')].map(i => [i.getAttribute('src'), Math.round(i.getBoundingClientRect().width)])")
+    check(f"on a phone, a PDF shows every page inside the panel, as wide as the panel, with no button and no frame phones leave blank {shown}",
+          not page.is_visible(".pane iframe") and page.locator(".pane .pdf-open").count() == 0 and [s for s, _ in shown] == [f"/phone-file/file/0/page/{n}" for n in (1, 2, 3)]
+          and all(w >= 300 for _, w in shown))
+    ctx.close()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    Handler.page_reads = 0
+    page.goto(origin + "/phone-file?f=0&pdf=1")
+    page.wait_for_timeout(300)
+    check("on a wide screen a PDF still shows in the panel's frame, and no page image is drawn for it", page.is_visible(".pane iframe") and not page.is_visible(".pane img.page") and Handler.page_reads == 0)
+    loads = page.evaluate("""() => { window.frameNode = document.querySelector('.pane iframe'); window.paneNode = document.querySelector('.pane');
+      window.frameLoads = 0; frameNode.addEventListener('load', () => window.frameLoads++); document.querySelector('.pane .pb').scrollTop = 0; return true; }""")
+    page.fill(".composer textarea", "PDF를 보면서 보냄")
+    page.click(".composer .send")
+    page.wait_for_function("document.querySelector('.composer textarea').value === ''")
+    page.wait_for_timeout(500)
+    check("a message sent while a PDF is in the panel leaves the panel and its frame as they were: same nodes, not loaded again",
+          loads and page.evaluate("document.querySelector('.pane') === window.paneNode && document.querySelector('.pane iframe') === window.frameNode && window.frameLoads === 0"))
+    page.goto(origin + "/phone-file?f=0")
+    page.fill(".composer textarea", "미리보기를 보면서 보냄")
+    page.click(".composer .send")
+    page.wait_for_function("document.querySelector('.composer textarea').value === ''")
+    page.wait_for_timeout(300)
+    check("on a wide screen, a message sent while a file is in the panel leaves the file open",
+          page.is_visible(".pane .x") and "notes.txt" in page.inner_text(".pane .ph") and "f=0" in page.evaluate("location.search") and Handler.posted[-1] == "/phone-file/say")
+    page.click(".pane .x")
+    page.wait_for_selector(".pane", state="detached")
+    check("the close button still closes the file", "f=0" not in page.evaluate("location.search"))
+    page.close()
+    ctx = browser.new_context(**PHONE)
+    page = ctx.new_page()
+    page.goto(origin + "/mobile")
+    small = page.evaluate("[...document.querySelectorAll('.dock .btn, .dock .x')].map(e => e.getBoundingClientRect().height).filter(h => h < 44)")
+    check(f"choices and the close button of a waiting question are at least 44px tall {small}", not small)
+    ctx.close()
+
+
+def folds(browser, origin):
+    """Each topic's sessions fold and unfold; what the user folded holds over page swaps, the 2-second look again, live updates and a reload."""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.version, Handler.side = ["메시지"], "", ""
+    page.goto(origin + "/side")
+    shown = lambda topic: page.is_visible(f'.side .tg[data-topic="{topic}"] .subs .sub')
+    state = lambda: (shown("general"), shown("research"))
+    check("at first the topic being looked at is open and the other topic is shut", state() == (True, False))
+    page.click('.side .tg[data-topic="research"] .fold')
+    check("the fold button opens another topic's sessions", state() == (True, True) and page.get_attribute('.side .tg[data-topic="research"] .fold', "aria-expanded") == "true")
+    page.click('.side .tg[data-topic="general"] .fold')
+    check("the topic being looked at can be folded too", state() == (False, True) and page.get_attribute('.side .tg[data-topic="general"] .fold', "aria-expanded") == "false")
+    check("folding moves to no other page", page.evaluate("location.pathname") == "/side")
+    page.click('.side a[href="/side-list"]')
+    page.wait_for_function("location.pathname === '/side-list' && !document.getElementById('thread')")
+    check("what was folded holds when another page is swapped in", state() == (False, True))
+    page.evaluate("window.side0 = document.querySelector('.side')")
+    page.wait_for_timeout(2600)
+    check("the 2-second look again does not count the folds as a change: the sidebar is left in place", page.evaluate("window.side0 === document.querySelector('.side')"))
+    page.evaluate("document.querySelector('.main').dataset.x = '1'")  # differs from the server's page: the next look swaps it
+    page.wait_for_function("window.side0 !== document.querySelector('.side')", timeout=6000)
+    check("what was folded holds when the list is looked at again and swapped", state() == (False, True))
+    page.reload()
+    check("what was folded holds after a reload", state() == (False, True))
+    page.goto(origin + "/side")
+    newer = side_threads([{"id": "r2", "channel": "research", "url": "/side-y", "title": "새로 생긴 세션", "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False}])
+    Handler.side = pages.side(newer, ["general", "research"], "general", "s1")
+    Handler.version = "9"
+    page.wait_for_function("!!document.querySelector('.side a[href=\"/side-y\"]')", timeout=6000)
+    check("what was folded holds when the live channel replaces the sidebar", state() == (False, True))
+    Handler.version, Handler.side = "", ""
+    page.evaluate("localStorage.clear()")
+    page.reload()
+    accent = page.evaluate("(() => { const b = document.createElement('b'); b.style.background = 'var(--accent)'; document.body.append(b); const c = getComputedStyle(b).backgroundColor; b.remove(); return c; })()")
+    look = lambda selector: page.evaluate(f"getComputedStyle(document.querySelector({selector!r})).backgroundColor")
+    plain = look('.side a[href="/side-x"]')
+    check("the open session and its topic are marked, softly: not the strong accent, not left plain",
+          all(look(s) not in (accent, plain) for s in ('.side a.sub.on', '.side .topic.on')))
+    page.close()
+    ctx = browser.new_context(**PHONE)
+    page = ctx.new_page()
+    page.goto(origin + "/side")
+    page.evaluate("document.body.classList.add('drawer')")  # the drawer out, as the menu button leaves it
+    page.wait_for_timeout(300)
+    button = page.evaluate(f"{BOX}('.side .tg[data-topic=\"research\"] .fold')")
+    page.tap('.side .tg[data-topic="research"] .fold')
+    page.wait_for_timeout(100)
+    check(f"on a phone the fold button is a 44px target and opens the topic in the drawer, the drawer staying out ({button['h']}px)",
+          button["h"] >= 44 and shown("research") and page.evaluate("document.body.classList.contains('drawer')"))
+    page.tap('.side .tg[data-topic="general"] .fold')
+    page.wait_for_timeout(100)
+    check("on a phone the topic being looked at folds too", not shown("general"))
+    ctx.close()
+
+
+def main():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        scroll_on_send(browser, origin)
+        scroll_on_receive(browser, origin)
+        new_session_focus(browser, origin)
+        app_badge(browser, origin)
+        settings(browser, origin)
+        stop_button(browser, origin)
+        dictation(browser, origin)
+        mobile(browser, origin)
+        phone(browser, origin)
+        drafts(browser, origin)
+        folds(browser, origin)
+        message_tools(browser, origin)
+        browser.close()
+    stalled_view()
+    server.shutdown()
+    print(f"{len(failed)} failed" if failed else "all passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

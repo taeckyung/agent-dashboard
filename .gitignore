@@ -1,0 +1,14 @@
+# local settings (the data folder lives in ~/.agent-dashboard, outside the repo)
+config.yaml
+env
+*.bak
+
+# python
+.venv/
+venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.claude/
+tests/run/

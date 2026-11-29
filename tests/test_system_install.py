@@ -1,0 +1,239 @@
+"""sudo sh install.sh, past the venv: finish-install --system makes the account, the link and the system service;
+update and uninstall act on what install.json recorded.
+
+Nothing real is created: fake id/useradd/sudo/systemctl/launchctl/dscl/install/chown on PATH log their arguments,
+the program sits in a venv standing in for /opt/agent-dashboard/venv, and --root puts the unit, plist and link
+under a temporary folder.
+
+Run: python3 tests/test_system_install.py
+"""
+
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent
+FAILED = []
+
+FAKE = r'''#!/bin/sh
+name=$(basename "$0")
+echo "$name $*" >> "$FAKE_LOG"
+case "$name" in
+  id)
+    if [ "$1" = "-u" ]; then [ -n "$FAKE_USER_EXISTS" ] && { echo "${FAKE_UID:-1001}"; exit 0; }; exit 1; fi
+    if [ "$1" = "-nG" ] && [ -n "$FAKE_ID_FAILS" ]; then exit 1; fi
+    if [ "$1" = "-nG" ]; then echo "${FAKE_GROUPS:-agent-dashboard}"; exit 0; fi
+    if [ "$1" = "-gn" ]; then echo "${FAKE_GROUP:-agent-dashboard}"; exit 0; fi
+    ;;
+  sudo)
+    case "$*" in *"command -v claude"*) [ -n "$FAKE_NO_CLAUDE" ] && exit 1; exit 0;; esac
+    if [ "$1" = "-l" ]; then
+      [ -n "$FAKE_SUDO_BROKEN" ] && exit 1
+      if [ -n "$FAKE_SUDOERS" ]; then
+        if [ "$LC_ALL" = "C" ]; then echo "User $3 may run the following commands on fakehost:"; else echo "$3 사용자는 fakehost에서 다음 명령을 실행할 수 있습니다:"; fi
+        echo "    (ALL) ALL"; exit 0
+      fi
+      if [ "$LC_ALL" = "C" ]; then echo "User $3 is not allowed to run sudo on fakehost."; else echo "$3 사용자는 fakehost에서 sudo를 실행할 수 없습니다."; fi
+      exit 1
+    fi
+    ;;
+  dscl)
+    case "$*" in *"-list /Users UniqueID"*) printf 'root 0\nalice 501\nsvc 600\n';; esac
+    ;;
+esac
+exit 0
+'''
+COMMANDS = ("id", "useradd", "sudo", "systemctl", "launchctl", "dscl", "createhomedir", "install", "chown")
+
+
+def check(name, ok):
+    print(("PASS " if ok else "FAIL ") + name, flush=True)
+    if not ok:
+        FAILED.append(name)
+
+
+SITE = next(p for p in sys.path if p.endswith("site-packages"))  # where this python finds pyyaml, psutil and the rest
+
+
+def setup(tmp):
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    for name in COMMANDS:
+        (bin_dir / name).write_text(FAKE)
+        (bin_dir / name).chmod(0o755)
+    venv = tmp / "opt" / "agent-dashboard" / "venv"  # stands in for /opt/agent-dashboard/venv
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    return bin_dir, venv
+
+
+def run(tmp, bin_dir, venv, *args, extra_env=None, stdin=""):
+    log = tmp / "calls.log"
+    log.unlink(missing_ok=True)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "PYTHONPATH": f"{SRC}{os.pathsep}{SITE}", "FAKE_LOG": str(log), "HOME": str(tmp / "roothome"), **(extra_env or {})}
+    feed = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}  # None: no terminal to answer from
+    done = subprocess.run([str(venv / "bin" / "python"), "-m", "agent_dashboard", *args], env=env, capture_output=True, text=True, timeout=60, **feed)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return done, calls
+
+
+def index(calls, start):
+    return next((i for i, c in enumerate(calls) if c.startswith(start)), -1)
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-system-"))
+    try:
+        bin_dir, venv = setup(tmp)
+        root = tmp / "root"
+        program = venv / "bin" / "agent-dashboard"
+        base = ("finish-install", "--system", "--root", str(root), "--source", str(SRC), "--no-login", "--port", "8899")
+        unit_path = root / "etc" / "systemd" / "system" / "agent-dashboard.service"
+
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--yes", extra_env={"FAKE_NO_CLAUDE": "1"})
+        check("linux: the install succeeds", done.returncode == 0)
+        order = [index(calls, p) for p in ("useradd", "sudo -u agent-dashboard -H bash -lc command -v claude", "sudo -u agent-dashboard -H install -d -m 0700 /home/agent-dashboard/.agent-dashboard", "systemctl daemon-reload", "systemctl enable agent-dashboard", "systemctl restart agent-dashboard")]
+        check("linux: account, Claude Code check, data folder, then the service, in that order", -1 not in order and order == sorted(order))
+        check("linux: the account never installs or changes the program: no venv or pip run as it", not any(c.startswith("sudo -u agent-dashboard") and (" -m venv " in c or "/pip " in c) for c in calls))
+        useradd = calls[index(calls, "useradd")] if index(calls, "useradd") >= 0 else ""
+        check("linux: the account gets a home and a shell, no password and no admin group", "--create-home" in useradd and "--shell /bin/bash" in useradd and "agent-dashboard" in useradd and not any(w in useradd for w in ("-p ", "--password", "-G", "sudo", "wheel")))
+        check("linux: a missing Claude Code is installed as the account, after --yes", any(c.startswith("sudo -u agent-dashboard -H bash -lc") and "claude.ai/install.sh" in c for c in calls))
+        unit = unit_path.read_text() if unit_path.exists() else ""
+        check("linux: the system unit runs as the account with no new privileges", "User=agent-dashboard" in unit and "NoNewPrivileges=yes" in unit and "WantedBy=multi-user.target" in unit)
+        check("linux: the unit runs root's program (the venv in /opt) with the account's data folder and the port", f"ExecStart={program} serve --port 8899" in unit and 'Environment="AGENT_DASHBOARD_HOME=/home/agent-dashboard/.agent-dashboard"' in unit)
+        check("linux: the unit file is readable by everyone and written by root only", unit_path.exists() and unit_path.stat().st_mode & 0o777 == 0o644)
+        link = root / "usr" / "local" / "bin" / "agent-dashboard"
+        check("linux: the command is linked in /usr/local/bin to root's program", link.is_symlink() and os.readlink(link) == str(program))
+        record = json.loads((venv.parent / "install.json").read_text()) if (venv.parent / "install.json").exists() else {}
+        check("linux: install.json records the mode, the source, the account and the port", record.get("mode") == "system" and record.get("source") == str(SRC) and record.get("user") == "agent-dashboard" and record.get("port") == 8899)
+        check("linux: the end says where to open it, that every account can until a password is set, and how to set one", "http://127.0.0.1:8899" in done.stdout and "every account" in done.stdout and "sudo -u agent-dashboard -H agent-dashboard password" in done.stdout)
+
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "worker sudo docker"})
+        check("an existing account in the sudo group is refused, and nothing is installed", done.returncode != 0 and "sudo" in (done.stdout + done.stderr) and index(calls, "systemctl") == -1 and index(calls, "useradd") == -1)
+        for group in ("wheel", "admin", "root", "docker", "lxd", "libvirt", "disk"):
+            done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": f"worker {group}"})
+            check(f"an existing account in {group} is refused", done.returncode != 0 and group in (done.stdout + done.stderr))
+        for lang in ("C", "ko_KR.UTF-8"):
+            done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "worker", "FAKE_SUDOERS": "1", "LC_ALL": lang, "LANG": lang})
+            check(f"R1: an account given sudo by name in sudoers is refused, whatever the locale ({lang})", done.returncode != 0 and "sudo" in (done.stdout + done.stderr))
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "worker", "FAKE_SUDO_BROKEN": "1"})
+        check("R1: when sudo -l gives no answer, the account is refused", done.returncode != 0)
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "worker", "FAKE_GROUP": "worker", "LC_ALL": "ko_KR.UTF-8"})
+        check("R1: an account sudo says is not allowed passes, in a non-English locale too", done.returncode == 0)
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "toor", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "toor", "FAKE_UID": "0"})
+        check("an account with uid 0 under another name is refused", done.returncode != 0)
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_ID_FAILS": "1"})
+        check("when the groups cannot be read, the account is refused", done.returncode != 0)
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "root")
+        check("root is refused as the service account", done.returncode != 0)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--user", "worker", extra_env={"FAKE_USER_EXISTS": "1", "FAKE_GROUPS": "worker users", "FAKE_GROUP": "worker"})
+        inside = [c for c in calls if "/home/worker" in c and not c.startswith(("sudo ", "id "))]
+        check("an existing plain account is used as it is: not created again", done.returncode == 0 and index(calls, "useradd") == -1 and "User=worker" in unit_path.read_text())
+        check("nothing inside the account's home is made by root: the account makes its data folder itself", inside == [] and any(c.startswith("sudo -u worker -H install -d -m 0700 /home/worker/.agent-dashboard") for c in calls))
+
+        done8, calls8 = run(tmp, bin_dir, venv, *base, "--platform", "linux", extra_env={"FAKE_NO_CLAUDE": "1"}, stdin=None)
+        check("with no terminal to answer, the Claude Code install is skipped, not an error", done8.returncode == 0 and not any("claude.ai/install.sh" in c for c in calls8))
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", stdin="n\n", extra_env={"FAKE_NO_CLAUDE": "1"})
+        check("without --yes the Claude Code install is asked first, and a no skips it", "Claude Code" in done.stdout and not any("claude.ai/install.sh" in c for c in calls) and done.returncode == 0)
+
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "darwin", "--yes")
+        check("macOS: the install succeeds", done.returncode == 0)
+        check("macOS: the account is made with dscl, hidden, with a free id, in staff and in no admin group", any(c == "dscl . -create /Users/agent-dashboard UniqueID 601" for c in calls) and any("PrimaryGroupID 20" in c for c in calls) and any("IsHidden 1" in c for c in calls) and not any("admin" in c for c in calls))
+        check("macOS: the account's password is locked", any(c == "dscl . -create /Users/agent-dashboard Password *" for c in calls))
+        plist_path = root / "Library" / "LaunchDaemons" / "dev.agent-dashboard.plist"
+        info = plistlib.loads(plist_path.read_bytes()) if plist_path.exists() else {}
+        check("macOS: a LaunchDaemon runs root's program as the account", info.get("UserName") == "agent-dashboard" and info.get("ProgramArguments", [""])[0] == str(program) and info.get("RunAtLoad") is True)
+        check("macOS: an earlier daemon is unloaded before the new one is loaded", 0 <= index(calls, "launchctl bootout system/dev.agent-dashboard") < index(calls, "launchctl bootstrap system"))
+
+        tree = tmp / "tree" / "agent-dashboard"
+        package = tree / "venv" / "lib" / "python3.12" / "site-packages" / "agent_dashboard"
+        package.mkdir(parents=True)
+        (tree / "venv" / "bin").mkdir()
+        (tree / "venv" / "bin" / "agent-dashboard").write_text("")
+        probe = f"from pathlib import Path; from agent_dashboard import system_service as s; v = Path({str(tree / 'venv')!r}); s.check_program({{'venv': v, 'bin': v / 'bin' / 'agent-dashboard'}}, owner={os.getuid()})"
+        probe_run = lambda: subprocess.run([sys.executable, "-c", probe], env={**os.environ, "PYTHONPATH": str(SRC)}, capture_output=True, text=True)
+        for folder in (tree, *tree.rglob("*")):
+            folder.chmod(0o755)
+        check("T2: a program tree owned by the expected owner and writable by it alone passes", probe_run().returncode == 0)
+        tree.chmod(0o777)
+        check("T2: the install folder above the venv (/opt/agent-dashboard) writable by others is refused", probe_run().returncode != 0)
+        tree.chmod(0o755)
+        package.chmod(0o775)
+        check("T2: the installed package folder writable by its group is refused", probe_run().returncode != 0)
+        package.chmod(0o755)
+
+        foreign = root / "usr" / "local" / "bin" / "agent-dashboard"
+        foreign.unlink(missing_ok=True)
+        foreign.write_text("#!/bin/sh\necho someone else's program\n")
+        done, _ = run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        check("T4: a command of the same name that is not ours is not replaced: the install stops and says so", done.returncode != 0 and "agent-dashboard" in (done.stdout + done.stderr) and foreign.read_text().startswith("#!/bin/sh\necho someone"))
+        foreign.unlink()
+
+        run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--host", "0.0.0.0")
+        check("running the install again restarts the running service, so a new --host takes effect", done.returncode == 0 and index(calls, "systemctl restart agent-dashboard") > index(calls, "systemctl daemon-reload") >= 0)
+
+        outside = tmp / "checkout"
+        outside.mkdir()
+        done, _ = run(tmp, bin_dir, venv, "finish-install", "--system", "--root", str(root), "--source", str(outside), "--no-login", "--platform", "linux")
+        done, calls = run(tmp, bin_dir, venv, "update", "--root", str(root))
+        check("T1: update of a system install refuses a source outside /opt/agent-dashboard/src: install.sh again instead", done.returncode != 0 and "install.sh" in (done.stdout + done.stderr) and "src" in (done.stdout + done.stderr))
+
+        umask_probe = f"""
+import json, os, sys
+from pathlib import Path
+from agent_dashboard import installer
+base = installer.base()
+(base / "src").mkdir(exist_ok=True)
+(base / "install.json").write_text(json.dumps({{"mode": "system", "source": str(base / "src"), "repo": "", "user": "agent-dashboard", "platform": "linux"}}))
+seen = []
+def note(cmd, **kw):  # the umask in force when pip runs: read it by setting it, then put it back
+    mask = os.umask(0)
+    os.umask(mask)
+    seen.append(mask)
+installer.subprocess.run = note
+os.umask(0o077)
+installer.update(root={str(root)!r})
+print(oct(seen[0]) if seen else "none")
+"""
+        done = subprocess.run([str(venv / "bin" / "python"), "-c", umask_probe], env={**os.environ, "PYTHONPATH": f"{SRC}{os.pathsep}{SITE}"}, capture_output=True, text=True)
+        check("U1: update of a system install installs with umask 022, whatever root's umask is", done.stdout.strip().endswith("0o22"))
+
+        refused = subprocess.run([str(venv / "bin" / "python"), "-c", "from agent_dashboard import system_service as s; s.check_program(s.paths('x', 'linux'))"], env={**os.environ, "PYTHONPATH": f"{SRC}{os.pathsep}{SITE}"}, capture_output=True, text=True)
+        check("a program the service account could change (not root's) is refused for a system service", refused.returncode != 0 and "owned by root" in (refused.stdout + refused.stderr))
+
+        run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        done, _ = run(tmp, bin_dir, venv, "update")
+        check("update of a system install without sudo stops at once", done.returncode != 0 and "sudo" in (done.stdout + done.stderr))
+        done, calls = run(tmp, bin_dir, venv, "uninstall", "--root", str(root))
+        check("uninstall removes the service, the link and the program: the account and its data stay", done.returncode == 0 and not unit_path.exists() and not link.exists() and not venv.parent.exists()
+              and index(calls, "systemctl disable --now agent-dashboard") >= 0 and not any(c.startswith(("userdel", "dscl . -delete")) for c in calls) and "kept" in done.stdout)
+
+        bin_dir2, venv = tmp / "bin", setup_venv(tmp)
+        done, _ = run(tmp, bin_dir2, venv, "finish-install", "--system", "--platform", "linux", "--source", str(SRC))
+        check("without sudo the system install stops at once", done.returncode != 0 and "sudo" in (done.stdout + done.stderr))
+        done, _ = run(tmp, bin_dir2, venv, *base, "--platform", "win32")
+        check("Windows: the system install says it is not supported in v0.1", done.returncode != 0 and "Windows" in (done.stdout + done.stderr))
+        check("the system install writes nothing to the home of the user running it", not (tmp / "roothome" / ".agent-dashboard").exists())
+
+        as_root = "import os; os.geteuid = lambda: 0; from agent_dashboard.cli import main; main(['serve'])"
+        done = subprocess.run([sys.executable, "-c", as_root], env={**os.environ, "PYTHONPATH": str(SRC), "AGENT_DASHBOARD_HOME": str(tmp / "d")}, capture_output=True, text=True, timeout=30)
+        check("serve run as root refuses to start", done.returncode != 0 and "root" in (done.stdout + done.stderr))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED")
+    sys.exit(1 if FAILED else 0)
+
+
+def setup_venv(tmp):
+    venv = tmp / "opt2" / "agent-dashboard" / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+    return venv
+
+
+if __name__ == "__main__":
+    main()

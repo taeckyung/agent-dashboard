@@ -1,0 +1,45 @@
+# Optional. Copy to ~/.agent-dashboard/config.yaml (or $AGENT_DASHBOARD_HOME/config.yaml) and edit.
+# Every key has a default; without this file the dashboard starts with the defaults below.
+
+# Slack front only: member IDs allowed to give orders (profile > more > Copy member ID)
+# allowed_users:
+#   - U0000000000
+
+# claude_bin: claude                  # default: the claude found on PATH
+# log_dir: ~/.agent-dashboard/logs
+# work_dir: ~/.agent-dashboard/work
+# default_cwd: ~/projects             # work folder for topics without their own (default: one folder per role under work_dir)
+# upload_dirs:                        # extra folders agents may upload files from
+#   - ~/shared
+# board_port: 8787
+
+max_rounds: 10          # handoff steps per user message
+# lead: planner          # agent that answers unaddressed messages first (default: the one marked lead in agents.json)
+router_model: haiku     # picks the agent in channels that do not include the lead
+stream_interval_sec: 3  # how often a streaming answer is refreshed
+# summary_agents: [developer]  # web: these agents' running turns are shown as a short summary (default: those marked summary)
+summary_model: haiku    # model that writes the summary
+summary_interval_sec: 20  # how often the summary is refreshed (skipped when nothing new happened)
+# max_budget_usd: 5     # optional: spending cap of one agent turn (not of the whole session)
+# max_turns: 100        # optional: cap on tool round trips inside one agent turn
+
+# Optional: the web workplace (web.py) reachable from the internet through a Cloudflare Tunnel, behind Cloudflare Access.
+# Steps: docs/remote-access.md. Without this block only 127.0.0.1 and the Tailscale address are served.
+# public:
+#   host: agents.example.com      # the public address; served on 127.0.0.1:8788 only, and only with a valid login token
+#   team: myteam                  # <team>.cloudflareaccess.com
+#   aud: 0123abcd...              # Application Audience (AUD) Tag of the Access application
+#   emails:                       # who may come in
+#     - alice@example.com
+
+# Seed only, commented out: without this block the role set of the chosen language is used; after the first edit,
+# agents.json is the source of truth. Names without a bundled role file get a one-line role.
+# agents:
+#   planner:
+#     tools: "Read,Glob,Grep"
+#     lead: true
+#   developer:
+#     tools: "Read,Edit,Write,Glob,Grep,Bash"
+#     summary: true
+#   reviewer:
+#     tools: "Read,Glob,Grep,WebSearch,WebFetch"

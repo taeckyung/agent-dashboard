@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-dashboard"
+version = "0.1.0"
+description = "A web workplace for a team of Claude Code agents on one server"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6",
+    "psutil>=5.9",
+    "pywebpush>=2",
+]
+
+[project.optional-dependencies]
+slack = [
+    "slack-bolt>=1.18",
+    "aiohttp>=3.9",
+]
+
+[dependency-groups]
+dev = [
+    "playwright>=1.45",
+]
+
+[project.scripts]
+agent-dashboard = "agent_dashboard.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["agent_dashboard"]
+
+[tool.hatch.build.targets.sdist]
+include = ["agent_dashboard", "tests", "docs", "README.md", "README.ko.md", "SECURITY.md", "LICENSE", "config.example.yaml", "pyproject.toml", "install.sh", "install.ps1"]

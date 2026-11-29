@@ -1,0 +1,33 @@
+{
+  "planner": {
+    "emoji": ":clipboard:",
+    "tools": "Read,Glob,Grep",
+    "lead": true
+  },
+  "researcher": {
+    "emoji": ":microscope:",
+    "tools": "Read,Glob,Grep,WebSearch,WebFetch"
+  },
+  "developer": {
+    "emoji": ":hammer_and_wrench:",
+    "tools": "Read,Edit,Write,Glob,Grep,Bash",
+    "summary": true
+  },
+  "designer": {
+    "emoji": ":art:",
+    "tools": "Read,Edit,Write,Glob,Grep,Bash"
+  },
+  "writer": {
+    "emoji": ":pencil2:",
+    "tools": "Read,Edit,Write,Glob,Grep"
+  },
+  "reviewer": {
+    "emoji": ":mag:",
+    "tools": "Read,Glob,Grep,WebSearch,WebFetch"
+  },
+  "recorder": {
+    "emoji": ":memo:",
+    "tools": "Read,Glob,Grep",
+    "final": true
+  }
+}

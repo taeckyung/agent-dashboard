@@ -1,0 +1,593 @@
+"""Agent turns, handoff chains and text commands, independent of the chat front (Slack or web).
+
+A front passes a client with the Slack Web API methods the engine calls (chat_postMessage, chat_update,
+chat_delete, files_upload_v2, conversations_info); web_engine.WebClient is the web one.
+"""
+
+import asyncio
+import datetime as dt
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+from . import approvals, runner, store
+from .activity import ANSWER, ERROR, ERROR_RE, QUESTION, ask_note
+from .i18n import t
+from .slack_format import chunks, to_mrkdwn
+from .store import *  # noqa: F403  (configuration and state are used throughout)
+
+
+HELP_EN = (
+    "*How to use*\n"
+    "Write a message: {lead} takes it first, proposes how to proceed and hands the work to other agents\n"
+    "`@name message` addresses one agent. Several names, or `@all`, work at the same time\n"
+    "`@name#1 @name#2` calls several copies of one agent, each working on its own\n"
+    "*Text commands*\n"
+    "`/agents` the agents and who is assigned here\n"
+    "`/assign name1 name2` assign agents here\n"
+    "`/cwd path` set the work folder here. `/cwd` shows it, `/cwd reset` clears it\n"
+    "`/stop` stop the running work\n"
+    "`/skill-name args` run a skill or slash command (e.g. `/code-review`). `@name` picks the agent, else the lead\n"
+    "`/model name` the model of this session. `/model` shows it, `/model default` clears it\n"
+    "`/effort level` the effort of this session (low, medium, high, xhigh, max). `/effort default` clears it\n"
+    "`/compact @name` compact that agent's session. Without a name, the lead's\n"
+    "`/clear` reset every agent session of this session\n"
+    "`/usage` the plan usage now and when it resets\n"
+    "`/plan message` run in plan mode. The agent's plan comes back with approve/reject buttons"
+)
+
+
+def help_text():
+    if store.LANG == "en":
+        return HELP_EN.format(lead=store.LEAD)
+    return (
+        "*사용법*\n"
+        f"메시지를 쓰면 {store.LEAD}가 먼저 받아 진행을 제안하고, 다른 에이전트에게 일을 넘김\n"
+        "`@이름 메시지` 특정 에이전트를 직접 지목. 여러 명이나 `@모두`는 동시에 작업함\n"
+        "`@이름#1 @이름#2` 같은 에이전트를 여러 명 불러 따로 일하게 함\n"
+        "Slack 전용: `/agents` 설정 창 (에이전트 배정, 작업 폴더)\n"
+        "*텍스트 명령*\n"
+        "`/agents` 에이전트 목록과 이 채널의 배정 현황\n"
+        "`/assign 이름1 이름2` 이 채널에 에이전트 배정\n"
+        "`/cwd 경로` 이 채널의 작업 폴더 지정. `/cwd`는 현재 값 표시, `/cwd reset`은 해제\n"
+        "`/stop` 진행 중인 작업 흐름 중단\n"
+        "`/스킬이름 인자` 스킬이나 슬래시 명령 실행 (예: `/code-review`). `@이름`으로 대상 지정, 없으면 진행 담당\n"
+        "`/model 이름` 이 스레드의 모델 지정. `/model`은 현재 값 표시, `/model 기본`은 해제\n"
+        "`/effort 단계` 이 스레드의 추론 강도 지정 (low, medium, high, xhigh, max). `/effort 기본`은 해제\n"
+        "`/compact @이름` 그 에이전트의 세션 압축. 이름을 빼면 진행 담당\n"
+        "`/clear` 이 스레드의 세션을 모두 초기화\n"
+        "`/usage` 지금의 주간 사용량과 초기화 시각\n"
+        "`/plan 메시지` 계획 모드로 실행. 에이전트가 계획을 올리면 승인/거부 버튼으로 답함"
+    )
+
+
+EMPTY = "(빈 응답)"  # what a turn without text gives back; compared, so never translated
+LOCKS: dict[str, asyncio.Lock] = {}
+STOPPED: set[str] = set()
+STOPS: dict[str, int] = {}  # thread -> number of stops, so queued messages can tell they were cancelled
+RUNNING: dict[str, set] = {}  # thread -> claude processes of the turns in progress
+TASKS: set[asyncio.Task] = set()
+CHANNEL_NAMES: dict[str, str] = {}
+
+
+SYSTEM_EN = (
+    "You take part in a team workspace as the agent '{name}'.\n\n{lead}{role}\n\n"
+    "Other agents here:\n{others}\nMessages come as '[speaker] text'; [user] is the human.\n"
+    "Write only the body of your answer, with no name tag in front. Plain Markdown, concise.\n"
+    "To hand over files you made, end the answer with one 'UPLOAD: /absolute/path' line per file.\n"
+    "When you need another agent's work or opinion, say in the body what you need and end with the line "
+    "'HANDOFF: name' (several names separated by commas). That agent speaks next.\n"
+    "When several copies of one role are needed at once, number them as in 'HANDOFF: researcher#1, researcher#2' "
+    "and split the work by number in the body. Numbered agents work separately.\n"
+    "When nothing needs handing over or the work is done, write no HANDOFF. Do not hand over what needs the user's decision: ask the user.\n"
+    "When the work cannot go on without the user's answer or decision, end with 'ASK: one sentence for the user' "
+    "(one line per question). When the answer is one of fixed choices, write 'ASK: question | choice 1 | choice 2'. "
+    "Ask the same in the body too. Write no ASK when there is nothing to ask."
+)
+LEAD_EN = (
+    "You are the lead here. The user's messages always reach you first. "
+    "Understand the request, propose briefly how to proceed, and split the actual work among the right agents. "
+    "Answer simple questions you can answer at once yourself, without handing them over.\n\n"
+)
+
+
+def system_prompt(name, members):
+    """Role file is read on every turn, so edits apply without a restart."""
+    role = role_text(base(name))
+    if store.LANG == "en":
+        others = "\n".join(f"- {m}: {role_summary(m)}" for m in members if m != name) or "none"
+        return SYSTEM_EN.format(name=name, lead=LEAD_EN if name == store.LEAD else "", role=role, others=others)
+    others = "\n".join(f"- {m}: {role_summary(m)}" for m in members if m != name) or "없음"
+    lead = (
+        "너는 이 채널의 진행 담당이다. 사용자의 메시지는 항상 네가 먼저 받는다. "
+        "요청을 파악해 어떻게 진행할지 짧게 제안하고, 실제 작업은 맞는 에이전트에게 할 일을 나눠 넘긴다. "
+        "네가 바로 답할 수 있는 간단한 질문은 넘기지 않고 직접 답한다.\n\n"
+    )
+    return (
+        f"너는 Slack 채널에서 '{name}' 역할로 참여한다.\n\n{lead if name == store.LEAD else ''}{role}\n\n"
+        f"같은 채널의 다른 에이전트:\n{others}\n메시지는 '[화자] 내용' 형식으로 전달된다.\n"
+        "답변 본문만 작성하고 앞에 이름표를 붙이지 않는다. 일반 Markdown으로 간결하게 쓴다.\n"
+        "만든 파일을 Slack에 올리려면 답변 마지막에 'UPLOAD: 절대경로' 줄을 파일마다 한 줄씩 적는다.\n"
+        "다른 에이전트의 작업이나 의견이 필요하면 무엇을 해달라는지 본문에 적고, 답변 마지막 줄에 "
+        "'HANDOFF: 이름'을 적는다 (여러 명은 쉼표로 구분). 그 에이전트가 이어서 발언한다.\n"
+        "같은 역할 여러 명이 동시에 필요하면 'HANDOFF: 연구원#1, 연구원#2'처럼 번호를 붙이고, "
+        "본문에 번호별로 할 일을 나눠 적는다. 번호가 붙은 에이전트는 각자 따로 일한다.\n"
+        "넘길 필요가 없거나 일이 끝났으면 HANDOFF를 쓰지 않는다. 사용자의 결정이 필요한 일은 넘기지 말고 사용자에게 묻는다.\n"
+        "사용자의 답이나 결정이 있어야 일이 이어질 때는 답변 마지막에 'ASK: 사용자에게 묻는 내용 한 문장'을 적는다 "
+        "(여러 개면 한 줄에 하나씩). 고를 수 있는 답이 정해져 있으면 'ASK: 질문 | 선택지1 | 선택지2'처럼 |로 나눠 적는다. "
+        "본문에도 같은 질문을 써 둔다. 묻는 것이 없으면 ASK를 쓰지 않는다."
+    )
+
+
+def work_dir(channel, name):
+    path = Path(STATE["cwd"].get(channel) or store.DEFAULT_CWD or WORK_DIR / base(name))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+USAGE_TIMEOUT = 60  # seconds
+USAGE_GROUPS = {"weekly": "주간 사용량", "session": "세션 사용량"}  # shown through t()
+
+
+def usage_line(limits):
+    """One line from the rows of usage_report.rate_limits.limits, grouped as Claude Code groups them."""
+    groups = {}
+    for row in limits:
+        if not isinstance(row, dict) or not isinstance(row.get("percent"), (int, float)):
+            continue
+        model = ((row.get("scope") or {}).get("model") or {}).get("display_name")
+        name = {"weekly_all": t("전체 모델"), "session": ""}.get(row.get("kind"), model or row.get("kind") or "")
+        try:
+            reset = dt.datetime.fromisoformat(row["resets_at"]).astimezone().strftime("%m/%d %H:%M %Z")
+        except (KeyError, TypeError, ValueError):
+            reset = None
+        group = groups.setdefault(row.get("group") or row.get("kind") or "", {"rows": [], "reset": reset})
+        group["rows"].append(f"{name} {row['percent']:.0f}%".strip())
+    parts = []
+    for key, group in groups.items():
+        reset = f" · {t('초기화')} {group['reset']}" if group["reset"] else ""
+        parts.append(f"{t(USAGE_GROUPS[key]) if key in USAGE_GROUPS else key + ' ' + t('사용량')}: {' · '.join(group['rows'])}{reset}")
+    return " / ".join(parts)
+
+
+async def cmd_usage():
+    """Ask Claude Code for the plan usage right now. It answers '/usage' itself: no model call, no cost."""
+    cmd = [store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose"]
+    try:
+        out = await runner.call(cmd, WORK_DIR, b"/usage", USAGE_TIMEOUT, errors=True)
+    except Exception as exc:
+        return t("사용량을 가져오지 못함: {why}", why=t("시간 초과") if isinstance(exc, asyncio.TimeoutError) else repr(exc))
+    events = []
+    for raw in out.splitlines():
+        try:
+            events.append(json.loads(raw))
+        except ValueError:
+            continue
+    events = [ev for ev in events if isinstance(ev, dict)]
+    for ev in events:
+        report = ev.get("usage_report") if ev.get("type") == "assistant" else None
+        limits = ((report or {}).get("rate_limits") or {}).get("limits") if isinstance(report, dict) else None
+        if isinstance(limits, list) and usage_line(limits):
+            return usage_line(limits)
+    text = next((ev.get("result") for ev in events if ev.get("type") == "result" and isinstance(ev.get("result"), str)), "")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines:  # no structured report with this kind of login: show what Claude Code says about the limits
+        return "\n".join([line for line in lines if "%" in line][:4] or lines[:3])
+    return t("사용량을 가져오지 못함: {why}", why=out.decode(errors="replace").strip()[-300:] or t("출력 없음"))
+
+
+def stop_thread(thread):
+    """Stop the handoff chain and kill the turns still running. Returns how many were killed."""
+    STOPPED.add(thread)
+    STOPS[thread] = STOPS.get(thread, 0) + 1
+    approvals.cancel(thread)  # buttons still waiting for a click turn into a 'stopped' note
+    procs = [p for p in RUNNING.get(thread, ()) if p.returncode is None]
+    for proc in procs:
+        runner.kill(proc)
+    return len(procs)
+
+
+async def run_claude(name, prompt, members, session_id, cwd, progress, thread="", channel="", plan=False):
+    """Run one headless Claude Code turn, streaming partial text to progress(). Returns (text, session_id)."""
+    cmd = [store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    cmd += ["--append-system-prompt", system_prompt(name, members), "--add-dir", str(INBOX)]
+    agent = AGENTS[base(name)]
+    if agent.get("tools"):
+        cmd += ["--allowedTools", agent["tools"]]
+    chosen = STATE["overrides"].get(thread, {})
+    if chosen.get("model") or agent.get("model"):
+        cmd += ["--model", chosen.get("model") or agent["model"]]
+    if chosen.get("effort"):
+        cmd += ["--effort", chosen["effort"]]
+    if MAX_BUDGET:
+        cmd += ["--max-budget-usd", str(MAX_BUDGET)]
+    if MAX_TURNS:
+        cmd += ["--max-turns", str(MAX_TURNS)]
+    if session_id:
+        cmd += ["--resume", session_id]
+    # A permission host is what makes AskUserQuestion and ExitPlanMode available with -p.
+    run = f"{thread}|{name}|{time.monotonic_ns()}"
+    context = {"channel": channel, "thread": thread, "agent": name, "run": run, "cwd": str(cwd)}
+    token = approvals.register(context)
+    env = {"PERM_PORT": str(approvals.PORT), "PERM_TOKEN_FILE": str(approvals.token_path(token)), "PERM_CONTEXT": json.dumps(context, ensure_ascii=False)}
+    server = {"command": sys.executable, "args": [str(PKG / "permission_server.py")], "env": env}
+    cmd += ["--mcp-config", json.dumps({"mcpServers": {"perm": server}}, ensure_ascii=False)]
+    cmd += ["--permission-prompt-tool", "mcp__perm__approve"]
+    if plan:
+        cmd += ["--permission-mode", "plan"]
+    try:
+        proc = await runner.start(cmd, cwd)
+    except BaseException:
+        approvals.release(token)
+        raise
+    RUNNING.setdefault(thread, set()).add(proc)
+    if thread in STOPPED:  # stopped while this process was being created: it was not on the list to kill
+        runner.kill(proc)
+    await runner.feed(proc, prompt)
+    try:
+        result, junk = await runner.read_stream(proc, progress)  # no time limit: /stop ends a turn
+    finally:
+        RUNNING[thread].discard(proc)
+        approvals.APPROVED.discard(run)
+        approvals.release(token)
+    if result is None and thread in STOPPED:
+        return t("(중단됨)"), session_id
+    if result is None:
+        return t("(실행 오류: {why})", why=junk.strip() or t("결과 없음")), session_id
+    text = result.get("result") or EMPTY
+    if result.get("is_error") and not result.get("result"):  # e.g. max_turns or max_budget_usd reached
+        text = t("(오류로 끝남: {why})", why="; ".join(result.get("errors") or []) or result.get("subtype"))
+    return text, result.get("session_id") or session_id
+
+
+def live_updater(client, channel, thread, ts, look):
+    """Progress callback that streams into Slack, at most once per STREAM_INTERVAL.
+
+    A long answer rolls over into new replies, so earlier text stays visible.
+    Returns the callback, the list of live message timestamps and a heartbeat coroutine
+    that shows elapsed time while the agent produces no visible output.
+    """
+    last, sent, shown, began = 0.0, [ts], "", time.monotonic()
+
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(HEARTBEAT)
+            if time.monotonic() - last < HEARTBEAT:
+                continue
+            note = t("_작업 중... {m}분 {s}초 경과_", m=int(time.monotonic() - began) // 60, s=int(time.monotonic() - began) % 60)
+            try:
+                await client.chat_update(channel=channel, ts=sent[-1], text=(shown + "\n" + note).strip())
+            except Exception as exc:
+                print(f"heartbeat update failed: {exc!r}", flush=True)
+
+    async def progress(text, tool):
+        nonlocal last, shown
+        if time.monotonic() - last < STREAM_INTERVAL:
+            return
+        last = time.monotonic()
+        status = t("_{tool} 사용 중..._", tool=tool) if tool else t("_작성 중..._")
+        try:
+            parts = chunks(to_mrkdwn(text), LIVE_CHUNK)
+            while len(sent) < len(parts):
+                await client.chat_update(channel=channel, ts=sent[-1], text=parts[len(sent) - 1])
+                more = await client.chat_postMessage(channel=channel, thread_ts=thread, text=t("_작성 중..._"), **look)
+                sent.append(more["ts"])
+            shown = parts[-1]
+            await client.chat_update(channel=channel, ts=sent[-1], text=(shown + "\n" + status).strip())
+        except Exception as exc:  # a missed progress update (e.g. rate limit) must not fail the turn
+            print(f"progress update failed: {exc!r}", flush=True)
+
+    return progress, sent, heartbeat
+
+
+async def upload_files(client, channel, thread, paths, cwd):
+    """Upload files the agent named, only from the work folders and the configured upload_dirs."""
+    roots = [d.resolve() for d in (cwd, WORK_DIR, *UPLOAD_DIRS)]
+    for raw in paths:
+        path = Path(raw).expanduser().resolve()
+        if not path.is_file() or not any(path.is_relative_to(root) for root in roots):
+            await say(client, channel, thread, t("업로드 거부 (허용된 폴더 밖이거나 없는 파일): `{path}`", path=raw))
+            continue
+        await client.files_upload_v2(channel=channel, thread_ts=thread, file=str(path), title=path.name)
+
+
+async def deliver(client, channel, thread, live, parts, look):
+    """Replace the live messages with the final answer; long answers are posted fresh instead."""
+    updated = False
+    if len(live) == 1 and len(parts[0].encode()) <= UPDATE_LIMIT:
+        try:
+            await client.chat_update(channel=channel, ts=live[0], text=parts[0])
+            updated = True
+        except Exception as exc:
+            print(f"final update failed, posting instead: {exc!r}", flush=True)
+    if not updated:
+        for ts in live:
+            await client.chat_delete(channel=channel, ts=ts)
+    for part in parts[1 if updated else 0 :]:
+        await client.chat_postMessage(channel=channel, thread_ts=thread, text=part, **look)
+
+
+async def agent_turn(client, channel, thread, name, members, slash=None, plan=False):
+    """Run one agent turn: post and record its reply. Returns the agents it hands off to.
+
+    slash is a '/skill args' command from the user. It has to open the prompt for Claude Code to expand it.
+    plan runs the turn in plan mode: the agent's plan comes back as an approval request.
+    """
+    key = f"{thread}|{name}"
+    cwd = work_dir(channel, name)
+    transcript = STATE["threads"].get(thread, [])
+    fresh = key not in STATE["cursors"]  # a new agent session handed the whole talk: its own earlier replies are part of it
+    unseen = [m for m in transcript[STATE["cursors"].get(key, 0) :] if m[0] != name or fresh]
+    STATE["cursors"][key] = len(transcript)
+    speaker_tag = lambda speaker: "user" if speaker == "사용자" and store.LANG == "en" else speaker
+    prompt = "\n\n".join(f"[{speaker_tag(speaker)}] {text}" for speaker, text in unseen) or t("(새 메시지 없음. 이어서 발언할 것.)")
+    if slash:  # the last unseen message is the command itself
+        earlier = "\n\n".join(f"[{speaker_tag(speaker)}] {text}" for speaker, text in unseen[:-1])
+        prompt = slash + (f"\n\n{t('(이 명령 전에 스레드에 올라온 메시지)')}\n{earlier}" if earlier else "")
+    look = {"username": name, "icon_emoji": AGENTS[base(name)].get("emoji", ":robot_face:")}
+    live = await client.chat_postMessage(channel=channel, thread_ts=thread, text=t("_작업 중..._"), **look)
+    progress, sent, heartbeat = live_updater(client, channel, thread, live["ts"], look)
+    beat, began = asyncio.create_task(heartbeat()), time.monotonic()
+    print(f"turn start {name} thread {thread}", flush=True)
+    try:
+        session = STATE["sessions"].get(key)
+        reply, session_id = await run_claude(name, prompt, members, session, cwd, progress, thread, channel, plan)
+    except Exception as exc:
+        await client.chat_update(channel=channel, ts=sent[-1], text=t("(오류: {why})", why=exc))
+        raise
+    finally:
+        beat.cancel()
+        print(f"turn end {name} thread {thread} after {time.monotonic() - began:.0f}s", flush=True)
+    uploads = UPLOAD_RE.findall(reply)
+    wanted = [n for line in HANDOFF_RE.findall(reply) for n in re.split(r"[,\s@]+", line)]
+    handoff = list(dict.fromkeys(n for n in wanted if INSTANCE_RE.fullmatch(n) and base(n) in members and n != name))
+    asks = ASK_RE.findall(reply)
+    text = HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
+    kind = ERROR if ERROR_RE.match(text) else QUESTION if asks else ANSWER
+    text += "".join("\n\n" + ask_note(ask) for ask in asks)
+    if handoff:
+        text += "\n\n" + t("_→ {names}에게 넘김_", names=", ".join(handoff))
+    STATE["sessions"][key] = session_id
+    record(await channel_name(client, channel), thread, name, text, kind)
+    await deliver(client, channel, thread, sent, chunks(to_mrkdwn(text)), look)
+    await upload_files(client, channel, thread, uploads, cwd)
+    return handoff
+
+
+def called_in(text, members):
+    """Agents mentioned as @이름 or as numbered copies (@이름#1 @이름#2)."""
+    found = [m.group(1) for m in MENTION_RE.finditer(text)]
+    return list(dict.fromkeys(n for n in found if base(n) in members))
+
+
+def members_of(channel):
+    """Agents of a channel. A channel with no explicit selection gets every agent."""
+    return [m for m in STATE["channels"].get(channel, []) if m in AGENTS] or list(AGENTS)
+
+
+async def channel_name(client, channel):
+    if channel not in CHANNEL_NAMES:
+        info = await client.conversations_info(channel=channel)
+        CHANNEL_NAMES[channel] = info["channel"]["name"]
+    return CHANNEL_NAMES[channel]
+
+
+async def say(client, channel, thread, text):
+    await client.chat_postMessage(channel=channel, thread_ts=thread, text=text)
+
+
+def cmd_assign(channel, args):
+    unknown = [a for a in args if a not in AGENTS]
+    if unknown or not args:
+        return t("알 수 없는 에이전트: {names}", names=", ".join(unknown) or t("(이름 없음)"))
+    STATE["channels"][channel] = args
+    save_state()
+    return t("배정 완료: {names}", names=", ".join(args))
+
+
+def cmd_cwd(channel, args):
+    if not args:
+        return t("작업 폴더: `{path}`", path=STATE["cwd"].get(channel) or store.DEFAULT_CWD or t("(역할별 기본 폴더)"))
+    if args[0] == "reset":
+        STATE["cwd"].pop(channel, None)
+        save_state()
+        return t("작업 폴더 지정을 해제함.")
+    path = Path(" ".join(args)).expanduser()
+    if not path.is_dir():
+        return t("폴더가 없음: `{path}`", path=path)
+    STATE["cwd"][channel] = str(path.resolve())
+    save_state()
+    return t("작업 폴더: `{path}`", path=path.resolve())
+
+
+def busy(thread):
+    return bool(LOCKS.get(thread) and LOCKS[thread].locked())
+
+
+def cmd_option(thread, key, args):
+    """/model / /effort: a per-thread choice that wins over the agent's own setting."""
+    chosen = STATE["overrides"].setdefault(thread, {})
+    if not args:
+        reply = f"{key}: `{chosen.get(key) or t('기본')}`"
+    elif args[0] in RESET:
+        chosen.pop(key, None)
+        reply = t("{key} 지정을 해제함.", key=key)
+    elif key == "effort" and args[0] not in EFFORTS:
+        reply = t("알 수 없는 단계: `{value}`. 가능한 값: {values}, 기본", value=args[0], values=", ".join(EFFORTS))
+    elif key == "model" and not MODEL_RE.fullmatch(args[0]):
+        reply = t("모델 이름으로 쓸 수 없음: `{value}`", value=args[0])
+    else:
+        chosen[key] = args[0]
+        reply = t("{key}: `{value}` (이 스레드의 다음 턴부터 적용)", key=key, value=args[0])
+    if not chosen:
+        del STATE["overrides"][thread]
+    save_state()
+    return reply
+
+
+def cmd_clear(thread):
+    """Forget the sessions of a thread. The transcript stays, but agents are not fed the old messages again."""
+    if busy(thread):
+        return t("진행 중인 작업이 있음. `/stop`으로 끝낸 뒤 다시 시도할 것.")
+    keys = [k for k in STATE["sessions"] if k.startswith(f"{thread}|")]
+    if not keys:
+        return t("초기화할 세션이 없음.")
+    for key in keys:
+        del STATE["sessions"][key]
+    save_state()
+    return t("세션 {n}개를 초기화함. 에이전트는 다음 메시지부터 이전 대화를 기억하지 못함.", n=len(keys))
+
+
+async def cmd_compact(client, channel, thread, args):
+    """Run /compact in one agent's session of this thread."""
+    name = args[0].lstrip("@") if args else store.LEAD
+    key = f"{thread}|{name}"
+    if base(name) not in AGENTS or not STATE["sessions"].get(key):
+        return t("압축할 세션이 없음: {name}", name=name)
+    if busy(thread):
+        return t("진행 중인 작업이 있음. 끝난 뒤 다시 시도할 것.")
+
+    async def quiet(text, tool):
+        pass
+
+    async with LOCKS.setdefault(thread, asyncio.Lock()):
+        STOPPED.discard(thread)
+        await say(client, channel, thread, t("_{name} 세션 압축 중..._", name=name))
+        cwd = work_dir(channel, name)
+        reply, session_id = await run_claude(name, "/compact", members_of(channel), STATE["sessions"][key], cwd, quiet, thread, channel)
+    STATE["sessions"][key] = session_id
+    save_state()
+    return t("{name} 세션을 압축함.", name=name) if reply == EMPTY else t("{name} 세션 압축 결과: {reply}", name=name, reply=reply)
+
+
+def parse_skill(text, members):
+    """'/name @a @b args' -> ('/name args', [a, b]).
+
+    Only the mentions right after the name pick agents. The rest is the argument, passed on as typed
+    except for Slack's own escaping (&amp; and <url|label>).
+    """
+    match = SKILL_RE.fullmatch(text)
+    rest, called = match.group(2), []
+    while target := TARGET_RE.match(rest):
+        name = target.group(1)
+        if name not in ("모두", "all") and base(name) not in members:
+            break
+        called += members if name in ("모두", "all") else [name]
+        rest = rest[target.end() :]
+    rest = re.sub(r"<(https?://[^|>\s]+)(?:\|[^>]*)?>", r"\1", rest.strip())
+    rest = rest.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    return f"{match.group(1)} {rest}".strip(), list(dict.fromkeys(called))
+
+
+async def command(client, channel, thread, text, in_thread=True):
+    """Handle a '/' text command. in_thread is False for a message at the top of a channel."""
+    parts = text.split()
+    cmd, args = parts[0], parts[1:]
+    if cmd in THREAD_ONLY and not in_thread:  # a top-level message is a thread of its own
+        reply = t("`{cmd}`는 대화 스레드 안에서 쓸 것. 채널에 바로 쓰면 적용할 대화가 없음.", cmd=cmd)
+    elif cmd == "/agents":
+        reply = t("전체: {all}\n이 채널: {here}", all=", ".join(AGENTS), here=", ".join(members_of(channel)))
+    elif cmd == "/assign":
+        reply = cmd_assign(channel, args)
+    elif cmd == "/cwd":
+        reply = cmd_cwd(channel, args)
+    elif cmd == "/stop":
+        reply = t("중단함. 실행 중이던 작업 {n}개를 끝냄.", n=stop_thread(thread))
+    elif cmd in ("/model", "/effort"):
+        reply = cmd_option(thread, cmd[1:], args)
+    elif cmd == "/usage":
+        reply = await cmd_usage()
+    elif cmd == "/clear":
+        reply = cmd_clear(thread)
+    elif cmd == "/compact":
+        reply = await cmd_compact(client, channel, thread, args)
+    else:
+        reply = help_text()
+    await say(client, channel, thread, reply)
+
+
+def role_summary(name):
+    return (role_text(name).splitlines() or [name])[0]
+
+
+ROUTER_EN = (
+    "Pick the agent that should handle the message below. Use no tools; answer at once.\n"
+    "Usually one. Several only when independent views are needed at the same time. Follow-up work is handed over by the agent itself, so pick only who starts.\n"
+    "Last speaker: {last} (a follow-up to an earlier answer goes to the same agent)\n\n"
+    "Agents:\n{roster}\n\nMessage:\n{text}"
+)
+
+
+async def route(thread, text, members):
+    """Pick who should answer an unaddressed message. Falls back to the last speaker or the first member."""
+    spoken = [s for s, _ in STATE["threads"].get(thread, []) if s in members]
+    fallback = [spoken[-1] if spoken else members[0]]
+    if not ROUTER or len(members) == 1:
+        return fallback
+    roster = "\n".join(f"- {m}: {role_summary(m)}" for m in members)
+    prompt = ROUTER_EN.format(last=spoken[-1] if spoken else "none", roster=roster, text=text) if store.LANG == "en" else (
+        "아래 메시지를 처리할 에이전트를 고른다. 도구를 쓰지 말고 바로 답한다.\n"
+        "보통 한 명. 서로 독립적인 관점이 동시에 필요할 때만 여러 명. 후속 작업은 맡은 에이전트가 직접 넘기므로 첫 담당만 고른다.\n"
+        f"직전 발언자: {spoken[-1] if spoken else '없음'} (앞선 답에 대한 후속 질문이면 같은 에이전트)\n\n"
+        f"에이전트 목록:\n{roster}\n\n메시지:\n{text}"
+    )
+    items = {"type": "string", "enum": members}
+    schema = {"type": "object", "properties": {"agents": {"type": "array", "items": items}}, "required": ["agents"]}
+    cmd = [store.CLAUDE, "-p", "--output-format", "json", "--json-schema", json.dumps(schema, ensure_ascii=False)]
+    if ROUTER_MODEL:
+        cmd += ["--model", ROUTER_MODEL]
+    cwd = WORK_DIR / "router"
+    cwd.mkdir(parents=True, exist_ok=True)
+    try:
+        out = await runner.call(cmd, cwd, prompt.encode(), 90)
+        chosen = json.loads(out)["structured_output"]["agents"]
+        picked = list(dict.fromkeys(n for n in chosen if n in members))
+    except Exception as exc:
+        print(f"router failed, using {fallback}: {exc!r}", flush=True)
+        return fallback
+    return picked or fallback
+
+
+async def run_step(client, channel, thread, names, members, slash=None, plan=False):
+    """Run agents in parallel. Returns the de-duplicated agents they hand off to."""
+    turns = [agent_turn(client, channel, thread, name, members, slash, plan) for name in names]
+    following = []
+    for result in await asyncio.gather(*turns, return_exceptions=True):
+        if isinstance(result, Exception):
+            await say(client, channel, thread, t("(오류: {why})", why=result))
+        else:
+            following += [n for n in result if n not in following]
+    return following
+
+
+async def run_chain(client, channel, thread, starters, members, slash=None, plan=False):
+    """Run agents, following their handoffs, for at most MAX_ROUNDS steps. slash and plan apply to the starters only."""
+    STOPPED.discard(thread)
+    step, spoken, status, current = 0, set(), None, starters
+    while current and thread not in STOPPED and step < MAX_ROUNDS:
+        step += 1
+        if step == 2:
+            status = await client.chat_postMessage(
+                channel=channel, thread_ts=thread, text=t("에이전트 협업 진행 중"), blocks=stop_blocks(thread, step)
+            )
+        elif status:
+            await client.chat_update(channel=channel, ts=status["ts"], text=t("에이전트 협업 진행 중"), blocks=stop_blocks(thread, step))
+        spoken.update(current)
+        current = await run_step(client, channel, thread, current, members, slash if step == 1 else None, plan and step == 1)
+    closers = [m for m in members if AGENTS[m].get("final") and m not in {base(n) for n in spoken}]
+    if step >= 3 and closers and thread not in STOPPED:
+        await run_step(client, channel, thread, closers, members)
+    if status:
+        done = t("중단됨.") if thread in STOPPED else t("협업 종료 ({n}단계).", n=step)
+        if current and step >= MAX_ROUNDS and thread not in STOPPED:
+            done = t("최대 단계({n})에 도달해 멈춤. 이어가려면 메시지를 보낼 것.", n=MAX_ROUNDS)
+        await client.chat_update(channel=channel, ts=status["ts"], text=done, blocks=[])
+
+
+def stop_blocks(thread, step):
+    button = {"type": "button", "action_id": "stop_discussion", "value": thread, "style": "danger"}
+    button["text"] = {"type": "plain_text", "text": t("중단")}
+    text = {"type": "mrkdwn", "text": t("에이전트 협업 진행 중 ({step}/{n}단계)", step=step, n=MAX_ROUNDS)}
+    return [{"type": "section", "text": text, "accessory": button}]
