@@ -118,7 +118,7 @@ A topic groups sessions that share agents and a work folder. A session is one co
 | `@all ...` or several `@name`s | Those agents work at the same time |
 | `@researcher#1 ... @researcher#2 ...` | Two copies of one agent, each working separately |
 | `/plan message` | The agent writes a plan and waits for your approve or reject |
-| `/btw question` | A side question, answered at once without stopping or queueing behind the running work. The answer can read files but cannot change anything, and it stays out of the conversation the agents read |
+| `/btw question` | A side question, answered in a pane on the right while the work goes on. The answer can read files but cannot change anything, and the agents never see it |
 | `/stop` | Stops the running work |
 | `/skill-name args` | Runs a Claude Code skill or slash command |
 | `/help` | Lists every command, including `/model`, `/effort`, `/cwd`, `/compact`, `/clear`, `/usage` |
