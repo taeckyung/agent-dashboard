@@ -54,6 +54,16 @@ fi
 
 if [ "$MODE" = system ]; then
     umask 022  # root's program: readable by the service account, writable by root only
+    # Every folder above must be root's and closed to others (or sticky, like /tmp): else they could swap the install folder.
+    "$PYTHON" -c '
+import os, stat, sys
+from pathlib import Path
+above = Path(sys.argv[1]).parent.resolve()
+for folder in [above, *above.parents]:
+    s = os.stat(folder)
+    if s.st_uid != 0 or (s.st_mode & 0o022 and not s.st_mode & stat.S_ISVTX):
+        sys.exit(f"{folder} is not closed to other accounts, so they could replace {sys.argv[1]}: fix it first (chown root, chmod 755, setfacl -b)")
+' "$BASE" || exit 1
     if [ -e "$BASE" ]; then  # left by an earlier install: it must be root's alone, or files planted in it would run as root
         "$PYTHON" -c 'import os, sys; s = os.lstat(sys.argv[1]); sys.exit(s.st_uid != 0 or s.st_mode & 0o022)' "$BASE" || {
             echo "$BASE exists but is not owned by root alone: remove it, then run this again" >&2
@@ -63,6 +73,10 @@ if [ "$MODE" = system ]; then
     rm -rf "$BASE/venv"  # made afresh: nothing of an earlier venv is kept
 fi
 mkdir -p "$BASE"
+if [ "$MODE" = system ]; then  # a default ACL inherited from above would make the whole tree writable by others, whatever the umask
+    if command -v setfacl >/dev/null 2>&1; then setfacl -b "$BASE"; fi
+    chmod 0755 "$BASE"
+fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=""

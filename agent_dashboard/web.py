@@ -12,6 +12,7 @@ import json
 import mimetypes
 import re
 import socket
+import socketserver
 import subprocess
 import threading
 import time
@@ -91,6 +92,15 @@ def parse_form(content_type, body):
         elif filename and filename.group(1) and data:
             files.append((filename.group(1), data))
     return fields, files
+
+
+class Server(ThreadingHTTPServer):
+    """ThreadingHTTPServer without the reverse DNS lookup HTTPServer.server_bind makes for its name: for 0.0.0.0 it can
+    stall the start for a long time (seen on macOS), and the name is never used here."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -382,6 +392,8 @@ class Handler(BaseHTTPRequestHandler):
         origin = urlsplit(self.headers.get("Origin") or "")
         size = int(self.headers.get("Content-Length") or 0)
         if not self.ours() or origin.netloc != self.headers.get("Host") or not 0 <= size <= MAX_BODY:  # the stop button posts an empty form
+            if 0 < size <= MAX_BODY:  # read it anyway: closing on unread data resets the connection, and the client never sees the refusal
+                self.rfile.read(size)
             return None
         return parse_form(self.headers.get("Content-Type") or "", self.rfile.read(size))
 
@@ -557,10 +569,10 @@ async def serve(addresses, port=PORT, names=(), public_port=None):
     await engine.start()
     Handler.hosts = {*addresses, *names, "localhost", socket.gethostname()}
     Handler.any_host = any(auth.wildcard(a) for a in addresses)
-    servers = [ThreadingHTTPServer((address, port), Handler) for address in addresses]
+    servers = [Server((address, port), Handler) for address in addresses]
     if access.ready():
         Public.hosts = {access.HOST}
-        servers.append(ThreadingHTTPServer(("127.0.0.1", access.PORT if public_port is None else public_port), Public))
+        servers.append(Server(("127.0.0.1", access.PORT if public_port is None else public_port), Public))
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     return servers

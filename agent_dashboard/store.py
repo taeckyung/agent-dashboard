@@ -41,10 +41,18 @@ def write_private(path, text):
         f.write(text)
     tmp.replace(path)
 CONFIG_FILE = BASE / "config.yaml"  # optional: every key has a default
-SETTINGS_FILE = BASE / "settings.json"  # what /setup and /settings saved; wins over config.yaml for the keys it holds
+SETTINGS_FILE = BASE / "settings.json"  # what /setup and /settings saved; wins over config.yaml for the keys it holds, unless empty
 WEB_KEYS = ("claude_bin", "default_cwd", "language", "setup_done")  # the keys the web pages change
-CFG = (yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) if CONFIG_FILE.exists() else None) or {}
-CFG.update(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {})
+YAML_CFG = (yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) if CONFIG_FILE.exists() else None) or {}
+
+
+def merged(saved):
+    """config.yaml, then what the web saved on top. An empty web value means "not set here": it never hides config.yaml's
+    (a claude field left empty in /setup must not hide a claude_bin list added to config.yaml later)."""
+    return {**YAML_CFG, **{key: value for key, value in saved.items() if value != ""}}
+
+
+CFG = merged(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {})
 LANG = CFG.get("language") or "en"  # en or ko: the pages, the notes and the agents' instructions
 SETUP_DONE = bool(CFG.get("setup_done") or CONFIG_FILE.exists())  # a hand-written config.yaml counts as set up
 ALLOWED_USERS = set(CFG.get("allowed_users") or [])  # Slack member IDs; only the Slack front reads this
@@ -154,7 +162,8 @@ def apply(**changes):
     tmp = SETTINGS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(SETTINGS_FILE)
-    CFG.update(saved)
+    CFG.clear()
+    CFG.update(merged(saved))
     CLAUDE = (CFG.get("claude_bin") if isinstance(CFG.get("claude_bin"), str) else None) or shutil.which("claude") or "claude"
     DEFAULT_CWD = CFG.get("default_cwd") or None
     LANG = CFG.get("language") or "en"

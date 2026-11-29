@@ -119,6 +119,13 @@ print(results.count("wrong"), results.count("blocked"), auth.attempt("10.0.0.9",
             code, _, page = request(port, "GET", "/login")
             check("the login page is served without a session", code == 200 and 'type="password"' in page)
             check("the app manifest and icons load without a session", request(port, "GET", "/manifest.webmanifest")[0] == 200 and request(port, "GET", "/icon-192.png")[0] == 200)
+            try:
+                big = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                big.request("POST", "/login", body=b"password=" + b"x" * 3_000_000, headers={"Host": f"127.0.0.1:{port}", "Content-Type": "application/x-www-form-urlencoded"})
+                refused_big = big.getresponse().status
+            except OSError as exc:
+                refused_big = type(exc).__name__
+            check("a refused post with a large body still gets its 403, not a broken connection", refused_big == 403)
             check("a login posted from another site is refused", request(port, "POST", "/login", {"password": "correct horse battery"}, origin=False)[0] == 403)
             code, headers, page = request(port, "POST", "/login", {"password": "wrong", "next": "/"})
             check("a wrong password is refused without a cookie", code == 401 and "Set-Cookie" not in headers and 'type="password"' in page)
@@ -161,20 +168,18 @@ print(results.count("wrong"), results.count("blocked"), auth.attempt("10.0.0.9",
         (data / "auth.json").write_text(good)
 
         wide = Server(env, "--host", "0.0.0.0")
-        if sys.platform == "darwin":  # on the macOS runners a connection to a server bound to 0.0.0.0 times out: judge by its start line
-            time.sleep(8)
-            alive = wide.proc.poll() is None
+        try:
+            started = wide.wait()
+            check("with a password, binding to every address is allowed", started)
+            answer = request(wide.port, "GET", "/")[0] if started else None
+            check("on every address a page still needs the login", answer == 303)
+        except OSError as exc:
+            check(f"on every address a page still needs the login ({type(exc).__name__})", False)
+            started = False
+        finally:
             out = wide.stop()
-            check("with a password, binding to every address is allowed", alive and f"http://0.0.0.0:{wide.port}" in out)
-            if not (alive and f"http://0.0.0.0:{wide.port}" in out):
-                print(f"server alive after 8 s: {alive}; its output:\n{out[-1500:]}")
-            print("SKIP on every address a page still needs the login: no connection reaches it on this runner (checked on Linux)")
-        else:
-            try:
-                check("with a password, binding to every address is allowed", wide.wait())
-                check("on every address a page still needs the login", request(wide.port, "GET", "/")[0] == 303)
-            finally:
-                wide.stop()
+        if not started:
+            print("server output:\n" + out[-1500:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED")

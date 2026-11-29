@@ -68,6 +68,10 @@ def check_program(where, owner=0):
     paths = [venv.parent, venv, venv / "bin", where["bin"]]
     for site in sorted(venv.glob("lib*/python*/site-packages")):
         paths += [site.parent.parent, site.parent, site, site / "agent_dashboard"]
+    for folder in venv.parent.resolve().parents:  # anyone who can write a folder above could swap the install folder for their own
+        info = folder.stat()
+        if info.st_uid not in (0, owner) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            raise Refused(f"refusing: {folder} is writable by other accounts, so they could replace {venv.parent}. Fix its owner or mode first.")
     for path in paths:
         if not path.exists():
             continue

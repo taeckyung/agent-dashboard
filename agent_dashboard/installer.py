@@ -104,6 +104,9 @@ def check_source(record, root):
     src = base() / "src"
     if Path(record["source"]).resolve() != src.resolve():
         raise SystemExit(f"this system install was made from {record['source']}, not from {src}: run 'sudo sh install.sh' from the checkout again instead of update")
+    for path in [src, *src.rglob("*")]:
+        if path.is_symlink():  # the source needs none, and its target may be a file another account can change
+            raise SystemExit(f"refusing to update: {path} is a link. Run 'sudo sh install.sh' from the checkout again.")
     if root is None:
         for path in [src, *src.rglob("*")]:
             if system_service.writable_by_others(path):

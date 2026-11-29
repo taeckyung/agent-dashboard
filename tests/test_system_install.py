@@ -159,7 +159,7 @@ def main():
         (tree / "venv" / "bin" / "agent-dashboard").write_text("")
         probe = f"from pathlib import Path; from agent_dashboard import system_service as s; v = Path({str(tree / 'venv')!r}); s.check_program({{'venv': v, 'bin': v / 'bin' / 'agent-dashboard'}}, owner={os.getuid()})"
         probe_run = lambda: subprocess.run([sys.executable, "-c", probe], env={**os.environ, "PYTHONPATH": str(SRC)}, capture_output=True, text=True)
-        for folder in (tree, *tree.rglob("*")):
+        for folder in (tree.parent, tree, *tree.rglob("*")):  # closed to others, the folder above included
             folder.chmod(0o755)
         (tree / "venv" / "lib64").symlink_to("lib")  # what venv makes on 64-bit Linux: a link's own mode is always 777
         check("T2: a program tree owned by the expected owner and writable by it alone passes, lib64 link and all", probe_run().returncode == 0)
@@ -169,6 +169,11 @@ def main():
         package.chmod(0o775)
         check("T2: the installed package folder writable by its group is refused", probe_run().returncode != 0)
         package.chmod(0o755)
+        tree.parent.chmod(0o777)  # like /opt on GitHub's Ubuntu runners: anyone could swap /opt/agent-dashboard for their own
+        check("a folder above the install folder writable by others is refused", probe_run().returncode != 0)
+        tree.parent.chmod(0o1777)  # sticky, like /tmp: no one can rename or remove another's entry
+        check("a sticky folder above the install folder is fine", probe_run().returncode == 0)
+        tree.parent.chmod(0o755)
 
         foreign = root / "usr" / "local" / "bin" / "agent-dashboard"
         foreign.unlink(missing_ok=True)
@@ -180,6 +185,16 @@ def main():
         run(tmp, bin_dir, venv, *base, "--platform", "linux")
         done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--host", "0.0.0.0")
         check("running the install again restarts the running service, so a new --host takes effect", done.returncode == 0 and index(calls, "systemctl restart agent-dashboard") > index(calls, "systemctl daemon-reload") >= 0)
+
+        src = venv.parent / "src"  # Y2: a link in root's source copy pointing outside it
+        src.mkdir(exist_ok=True)
+        (tmp / "elsewhere.py").write_text("print('not root code')\n")
+        (src / "planted.py").unlink(missing_ok=True)
+        (src / "planted.py").symlink_to(tmp / "elsewhere.py")
+        (venv.parent / "install.json").write_text(json.dumps({"mode": "system", "source": str(src), "repo": "", "user": "agent-dashboard", "platform": "linux"}))
+        done, _ = run(tmp, bin_dir, venv, "update", "--root", str(root))
+        check("Y2: update refuses a source copy holding a link (it could point at a file another account can change)", done.returncode != 0 and "link" in (done.stdout + done.stderr))
+        (src / "planted.py").unlink()
 
         outside = tmp / "checkout"
         outside.mkdir()
@@ -208,7 +223,7 @@ print(oct(seen[0]) if seen else "none")
         check("U1: update of a system install installs with umask 022, whatever root's umask is", done.stdout.strip().endswith("0o22"))
 
         refused = subprocess.run([str(venv / "bin" / "python"), "-c", "from agent_dashboard import system_service as s; s.check_program(s.paths('x', 'linux'))"], env={**os.environ, "PYTHONPATH": f"{SRC}{os.pathsep}{SITE}"}, capture_output=True, text=True)
-        check("a program the service account could change (not root's) is refused for a system service", refused.returncode != 0 and "owned by root" in (refused.stdout + refused.stderr))
+        check("a program the service account could change (not root's) is refused for a system service", refused.returncode != 0 and "refusing" in (refused.stdout + refused.stderr))
 
         run(tmp, bin_dir, venv, *base, "--platform", "linux")
         done, _ = run(tmp, bin_dir, venv, "update")

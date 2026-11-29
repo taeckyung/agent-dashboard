@@ -100,6 +100,8 @@ def main():
         system = script[script.index('if [ "$MODE" = system ]; then\n    BASE='):]
         check("install.sh: the system install puts root's program in /opt/agent-dashboard with umask 022 (the service account reads, never writes)", 'BASE=/opt/agent-dashboard' in system and "umask 022" in script)
         check("install.sh: the system install never runs anything as the service account before finish-install", "sudo -u" not in script)
+        check("install.sh refuses a system install under a folder others can write (non-sticky), before it builds anything", "S_ISVTX" in script and script.index("S_ISVTX") < script.index('-m venv "$BASE/venv"'))
+        check("install.sh drops inherited ACLs on the folder it makes, so the tree follows umask 022", 'setfacl -b' in script)
         check("T1: install.sh copies a checkout into root's /opt/agent-dashboard/src and installs from that copy", 'cp -R' in script and '"$BASE/src"' in script and script.index('"$BASE/src"') < script.index('pip install --quiet "$SOURCE"'))
         check("T2: install.sh refuses an /opt/agent-dashboard it does not own alone, and makes the venv afresh", "st_uid" in script and 'rm -rf "$BASE/venv"' in script)
         check("install.sh: no package index name is installed (only a checkout or the repository)", "pip install --quiet agent-dashboard" not in script and "pip install --quiet \"$SOURCE\"" in script)

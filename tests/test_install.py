@@ -133,6 +133,23 @@ def main():
         done = subprocess.run([sys.executable, "-c", keep], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(listed)}, capture_output=True, text=True)
         check("saving /settings with the claude field left empty keeps a claude_bin list from config.yaml, and the page shows it", done.stdout.split() == ["True", "True"])
 
+        after = tmp / "after-setup"  # Y1: /setup first (claude left empty), then a list in config.yaml, as the Windows advice says
+        after.mkdir()
+        (after / "settings.json").write_text(json.dumps({"claude_bin": "", "setup_done": True}))
+        (after / "config.yaml").write_text(json.dumps({"claude_bin": [sys.executable, "cli.js"]}))
+        order = ("from agent_dashboard import store; first = store.claude_cmd(); store.apply(claude_bin=''); "
+                 "print(first == store.claude_cmd() == [__import__('sys').executable, 'cli.js'])")
+        done = subprocess.run([sys.executable, "-c", order], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(after)}, capture_output=True, text=True)
+        check("Y1: an empty claude field saved by /setup does not hide a claude_bin list added to config.yaml later", done.stdout.strip() == "True")
+
+        no_lookup = ("import socket\n"
+                     "def boom(*a): raise SystemExit('getfqdn called')\n"
+                     "socket.getfqdn = boom\n"
+                     "from agent_dashboard import web\n"
+                     "server = web.Server(('127.0.0.1', 0), web.Handler); server.server_close(); print('bound')")
+        done = subprocess.run([sys.executable, "-c", no_lookup], cwd=tmp, env=env, capture_output=True, text=True)
+        check("binding asks no reverse DNS lookup (it can stall a 0.0.0.0 start for long on macOS)", done.stdout.strip() == "bound")
+
         probe = "import sys, agent_dashboard.store as s; print(s.CLAUDE)"
         out = subprocess.run([sys.executable, "-c", probe], cwd=tmp, env=env, capture_output=True, text=True).stdout.strip()
         check("claude is found on PATH when no claude_bin is set", os.path.normcase(out) == os.path.normcase(str(fake)))  # Windows may say claude.CMD

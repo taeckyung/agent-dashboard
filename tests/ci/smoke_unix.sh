@@ -85,6 +85,17 @@ check "sudo -l -U says 'is not allowed to run sudo' for an account without right
 sudo env LC_ALL=C LANG=C sudo -l -U "$(id -un)" 2>&1 | tee /tmp/sudo-admin.txt
 check "sudo -l -U does not say it for an account with rights" sh -c '! grep -q "is not allowed to run sudo" /tmp/sudo-admin.txt'
 
+echo "== /opt open to every account (as GitHub's Ubuntu runners have it): the install must refuse, before it builds anything"
+sudo chmod 0777 /opt
+ls -ld /opt
+as_root_limited 120 /tmp/refuse-opt.txt sh "$HERE/install.sh" --no-login
+check "the install refuses while /opt is writable by others, for that reason" refused_with /tmp/refuse-opt.txt "is not closed to other accounts"
+check "nothing was made in /opt by the refused install" sh -c '[ ! -e /opt/agent-dashboard ]'
+echo "== /opt as an ordinary system has it: root's, 755, no ACL"
+if command -v setfacl >/dev/null 2>&1; then sudo setfacl -b /opt; fi
+sudo chmod 0755 /opt
+ls -ld /opt
+
 echo "== install (stdin closed: the Claude Code question is answered 'no')"
 sudo sh "$HERE/install.sh" --no-login --port "$PORT" </dev/null 2>&1 | tee /tmp/install.log
 check "install.sh finishes" grep -q "agent-dashboard runs as agent-dashboard" /tmp/install.log
