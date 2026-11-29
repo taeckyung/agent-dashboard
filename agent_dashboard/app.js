@@ -109,7 +109,8 @@
         localStorage.removeItem(draftKey(form));
         $("textarea", form).value = "";
       }
-      const keep = said && res.ok && new URL(res.url).pathname === location.pathname && new URLSearchParams(location.search).has("f");  // a file in the panel stays open: only its × closes it
+      const sideQuestion = /^\s*\/btw(\s|$)/.test(data.get("text") || "");  // a side question takes the panel: its answer shows there
+      const keep = said && !sideQuestion && res.ok && new URL(res.url).pathname === location.pathname && new URLSearchParams(location.search).has("f");  // a file in the panel stays open: only its × closes it
       const page = keep ? await (await fetch(location.href)).text() : html;
       if (!res.ok || !swap(page, keep ? location.href : res.url, !keep, !said)) toast(res.ok ? tr("swap_failed") : html.slice(0, 200));
     } catch { toast(tr("unreachable")); }
@@ -595,6 +596,12 @@
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && $("#thread")) fetch(`${location.pathname}/live?seen=1`).catch(() => {});
   });
+
+  // A /btw answer being made: count the seconds on from what the server last drew (data-age), with no clock of the server needed.
+  setInterval(() => document.querySelectorAll(".wait[data-age]").forEach(el => {
+    el.dataset.t0 ||= Date.now() - el.dataset.age * 1000;
+    el.textContent = tr("btw_waiting").replace("{n}", Math.floor((Date.now() - el.dataset.t0) / 1000));
+  }), 1000);
 
   // talk: where the messages were scrolled to, when the page that was swapped in is the same session.
   function init(talk = null) {

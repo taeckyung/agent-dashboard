@@ -371,7 +371,7 @@ EN = {
     "(지금까지의 스레드 대화)": "(The talk of this session so far)",
     "복사": "Copy",
     "답 전달 대기 중:": "Answer waiting to be passed on:",
-    "답하는 중…": "Answering…",
+    "답하는 중… {n}초": "Answering… {n}s",
     "코드 복사": "Copy the code",
     "[가림]": "[hidden]",
     "마지막 에이전트는 지울 수 없음.": "The last agent cannot be deleted.",
@@ -381,6 +381,7 @@ EN = {
 
 JS = {  # the words app.js shows itself, by id: (Korean, English); a page carries those of its language on <html data-t>
     "swap_failed": ("화면을 바꾸지 못함", "Could not update the page"),
+    "btw_waiting": ("답하는 중… {n}초", "Answering… {n}s"),
     "unreachable": ("서버에 닿지 못함", "Could not reach the server"),
     "mic_denied": ("마이크 권한이 거부됨: 주소창 왼쪽 아이콘에서 마이크 허용", "Microphone access denied: allow it from the icon left of the address bar"),
     "voice_failed": ("음성 인식 실패:", "Voice input failed:"),

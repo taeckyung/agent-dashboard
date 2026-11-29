@@ -723,7 +723,7 @@ def close(thread, key):
 def ask_btw(thread, topic, text):
     """Open the side panel with the question at once; the answer fills it when it comes."""
     name, question = core.btw_target(topic, text)
-    item = {"time": dt.datetime.now().strftime("%H:%M"), "agent": name, "question": question or text, "answer": None if question else core.btw_usage()}
+    item = {"time": dt.datetime.now().strftime("%H:%M"), "started": time.time(), "agent": name, "question": question or text, "answer": None if question else core.btw_usage(), "partial": ""}
     BTW[thread] = [*BTW.get(thread, []), item]
     if question:
         task = asyncio.create_task(answer_btw(thread, topic, item))
@@ -732,8 +732,11 @@ def ask_btw(thread, topic, text):
 
 
 async def answer_btw(thread, topic, item):
+    async def written(text, tool):  # what is written so far shows in the panel while the answer is made
+        item["partial"] = text
+
     try:
-        item["answer"] = await core.btw_reply(topic, thread, item["agent"], item["question"])
+        item["answer"] = await core.btw_reply(topic, thread, item["agent"], item["question"], written)
     except Exception as exc:
         traceback.print_exc()
         item["answer"] = t("(봇 오류: {why})", why=repr(exc))

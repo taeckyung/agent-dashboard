@@ -9,6 +9,7 @@ import functools
 import hashlib
 import html
 import re
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -517,7 +518,12 @@ def btw_items(items):
     """The side questions (/btw) of a session with their answers, oldest first, drawn as the talk draws messages: mine, then the agent's. "" when none are open."""
     out = []
     for item in items:
-        answer = f'<div class="body md">{render_md(item["answer"])}</div>' if item["answer"] is not None else f'<p class="tm wait">{tr("답하는 중…")}</p>'
+        if item["answer"] is not None:
+            answer = f'<div class="body md">{render_md(item["answer"])}</div>'
+        else:  # being made: what is written so far, then the seconds waited (app.js counts on from data-age)
+            age = max(0, int(time.time() - item.get("started", time.time())))
+            written = f'<div class="body bqq">{esc(item["partial"])}</div>' if item.get("partial") else ""
+            answer = f'{written}<p class="tm wait" data-age="{age}">{tr("답하는 중… {n}초", n=age)}</p>'
         head = lambda name: f'<div class="l1"><span class="nm">{esc(shown(name))}</span><span class="tm">{esc(item["time"])}</span></div>'
         mine = f'<div class="msg">{avatar(USER)}<div>{head(USER)}<div class="body bqq">{esc(item["question"])}</div></div></div>'
         theirs = f'<div class="msg">{avatar(item["agent"])}<div>{head(item["agent"])}{answer}</div></div>'

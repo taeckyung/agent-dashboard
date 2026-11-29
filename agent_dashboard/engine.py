@@ -494,11 +494,12 @@ def btw_target(channel, text):
     return name or (store.LEAD if store.LEAD in members else members[0]), question
 
 
-async def btw_reply(channel, thread, name, question):
+async def btw_reply(channel, thread, name, question, progress=None):
     """One agent's answer to a side question, from a copy of its session; with no session yet, from the thread's talk.
 
     The running work goes on, and neither the question nor the answer enters the transcript: the others never read it,
     and the answer's HANDOFF, ASK and UPLOAD lines are dropped. The run may only read (BTW_TOOLS) and asks no approval.
+    progress(text, tool) gets the answer as it is written.
     """
     members = members_of(channel)
     session = STATE["sessions"].get(f"{thread}|{name}")
@@ -511,7 +512,7 @@ async def btw_reply(channel, thread, name, question):
 
     if not busy(thread):  # a /stop of earlier work would kill this run as it starts
         STOPPED.discard(thread)
-    reply, _ = await run_claude(name, prompt, members, session, work_dir(channel, name), quiet, thread, channel, fork=bool(session), tools=BTW_TOOLS)
+    reply, _ = await run_claude(name, prompt, members, session, work_dir(channel, name), progress or quiet, thread, channel, fork=bool(session), tools=BTW_TOOLS)
     return HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
 
 

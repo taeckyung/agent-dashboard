@@ -1164,10 +1164,13 @@ async def commands():
     page, data = (await get(url))[1], json.loads((await get(url + "/live"))[1])
     check("right after '/btw' is sent the page has the side panel with the question, marked as being answered", code == 303 and 'id="btw"' in page and "두 번째 질문" in page and "답하는 중" in page and "답하는 중" in data["btw"])
     check("a page names the app.js it was served with, and the live channel names the one the server has", f'data-v="{web.pages.JS_VERSION}"' in page and data["js"] == web.pages.JS_VERSION and len(web.pages.JS_VERSION) >= 8)
+    await until(lambda: (engine.view(thread)["btw"] or [{}])[-1].get("partial"), 5)
+    data = json.loads((await get(url + "/live"))[1])
+    check("the answer shows in the panel as it is written, with the seconds waited so far", "초안을 쓰는 중" in data["btw"] and "답하는 중" in data["btw"] and "data-age=" in data["btw"])
     check("the side question is not drawn in the talk", "두 번째 질문" not in web.pages.talk(by()[thread], engine.view(thread)))
     await until(idle)
     page = (await get(url))[1]
-    check("the answer fills the panel; a second /btw stacks under the first", page.count('class="bq"') == 2 and "답하는 중" not in page and page.index("지금 뭐 하는 중?") < page.index("두 번째 질문"))
+    check("the answer fills the panel; a second /btw stacks under the first", page.count('class="bq"') == 2 and "답하는 중" not in page[page.index('id="btw"'):] and page.index("지금 뭐 하는 중?") < page.index("두 번째 질문"))
     code, _, _ = await post(url + "/btw-close", {})
     page = (await get(url))[1]
     check("the close button shuts the panel and forgets its questions", code == 303 and 'id="btw"' not in page and engine.view(thread)["btw"] == [] and json.loads((await get(url + "/live"))[1])["btw"] == "")

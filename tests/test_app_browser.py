@@ -728,6 +728,12 @@ def phone(browser, origin):
     page.click(".pane .x")
     page.wait_for_selector(".pane", state="detached")
     check("the close button still closes the file", "f=0" not in page.evaluate("location.search"))
+    page.goto(origin + "/phone-file?f=0")
+    page.fill(".composer textarea", "/btw 파일 보면서 묻기")
+    page.click(".composer .send")
+    page.wait_for_function("document.querySelector('.composer textarea').value === ''")
+    page.wait_for_timeout(300)
+    check("a /btw sent while a file is in the panel gives the panel over to the side questions", "f=0" not in page.evaluate("location.search"))
     page.close()
     ctx = browser.new_context(**PHONE)
     page = ctx.new_page()
@@ -803,6 +809,12 @@ def btw_panel(browser, origin):
     check("sending /btw opens the side panel at once, with the question and an answering mark", "지금 뭐 해?" in page.inner_text("#btw") and "답하는 중" in page.inner_text("#btw"))
     check("in the panel the question is mine and the answer the agent's, drawn as the talk draws them", page.locator("#btw .msg .av.me").count() == 1 and page.locator("#btw .msg .nm").all_inner_texts() == ["나", "기획자"])
     check("the talk stays beside the panel and holds no side question", page.is_visible("#thread") and "지금 뭐 해?" not in page.inner_text("#thread"))
+    page.wait_for_function("/답하는 중… [2-9]초/.test(document.getElementById('btwbody').innerText)", timeout=6000)
+    check("while the answer is made, the panel counts the seconds", True)
+    Handler.btw[-1]["partial"] = "테스트를 돌리"
+    Handler.btw_v = "b0"
+    page.wait_for_function("document.getElementById('btwbody')?.innerText.includes('테스트를 돌리')", timeout=5000)
+    check("the answer shows as it is written, still marked as being answered", "답하는 중" in page.inner_text("#btw"))
     Handler.btw[-1]["answer"] = "테스트를 돌리는 중"
     Handler.btw_v = "b1"
     page.wait_for_function("document.getElementById('btwbody')?.innerText.includes('테스트를 돌리는 중')", timeout=5000)
