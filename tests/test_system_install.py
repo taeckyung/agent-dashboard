@@ -161,7 +161,8 @@ def main():
         probe_run = lambda: subprocess.run([sys.executable, "-c", probe], env={**os.environ, "PYTHONPATH": str(SRC)}, capture_output=True, text=True)
         for folder in (tree, *tree.rglob("*")):
             folder.chmod(0o755)
-        check("T2: a program tree owned by the expected owner and writable by it alone passes", probe_run().returncode == 0)
+        (tree / "venv" / "lib64").symlink_to("lib")  # what venv makes on 64-bit Linux: a link's own mode is always 777
+        check("T2: a program tree owned by the expected owner and writable by it alone passes, lib64 link and all", probe_run().returncode == 0)
         tree.chmod(0o777)
         check("T2: the install folder above the venv (/opt/agent-dashboard) writable by others is refused", probe_run().returncode != 0)
         tree.chmod(0o755)

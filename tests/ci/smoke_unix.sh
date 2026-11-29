@@ -99,6 +99,7 @@ fi
 check "/opt/agent-dashboard is root's alone" owned_by_root_alone /opt/agent-dashboard
 check "the venv is root's alone" owned_by_root_alone /opt/agent-dashboard/venv
 check "the source copy is root's alone" owned_by_root_alone /opt/agent-dashboard/src
+sudo ls -la /opt/agent-dashboard /opt/agent-dashboard/src /opt/agent-dashboard/venv 2>&1 | head -40 > /tmp/opt-after-install.txt
 check "every file under /opt/agent-dashboard is root's and writable by root only" tree_root_alone /opt/agent-dashboard
 check "the account cannot write into the venv" sh -c '! sudo -u agent-dashboard touch /opt/agent-dashboard/venv/smoke-written'
 check "the account cannot write into the installed package" sh -c '! sudo -u agent-dashboard sh -c "touch /opt/agent-dashboard/venv/lib/python3*/site-packages/agent_dashboard/smoke-written"'
@@ -146,5 +147,12 @@ check "the account stays" id agent-dashboard
 check "the data folder stays" sudo test -d "$HOME_DIR/.agent-dashboard"
 check "nothing answers on the port any more" sh -c '[ "$(http_code 18998)" != 303 ]'
 
-if [ $FAILED -ne 0 ]; then echo "SOME CHECKS FAILED"; exit 1; fi
+if [ $FAILED -ne 0 ]; then
+    echo "== for the diagnosis: the first install's log and the folders it left"
+    head -60 /tmp/install.log
+    echo "-- /opt right after the first install:"
+    cat /tmp/opt-after-install.txt
+    echo "SOME CHECKS FAILED"
+    exit 1
+fi
 echo "ALL PASSED"

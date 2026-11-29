@@ -166,6 +166,8 @@ print(results.count("wrong"), results.count("blocked"), auth.attempt("10.0.0.9",
             alive = wide.proc.poll() is None
             out = wide.stop()
             check("with a password, binding to every address is allowed", alive and f"http://0.0.0.0:{wide.port}" in out)
+            if not (alive and f"http://0.0.0.0:{wide.port}" in out):
+                print(f"server alive after 8 s: {alive}; its output:\n{out[-1500:]}")
             print("SKIP on every address a page still needs the login: no connection reaches it on this runner (checked on Linux)")
         else:
             try:

@@ -10,6 +10,7 @@ Standard library only, and no import of store: run as root, nothing may land in 
 import os
 import plistlib
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +52,15 @@ def paths(user, system):
     return {"home": home, "venv": venv, "data": home / f".{NAME}", "bin": venv / "bin" / NAME, "local_bin": home / ".local" / "bin"}
 
 
+def writable_by_others(path, owner=0):
+    """True when someone other than owner could change path. A link's own mode is always 777 and means nothing: only its
+    owner counts (changing a link takes write access to its folder, which is checked as a folder)."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        return info.st_uid != owner
+    return info.st_uid != owner or bool(info.st_mode & 0o022)
+
+
 def check_program(where, owner=0):
     """The program the service runs must be root's alone: an account that could change it would get root at the next update.
     Checked: the install folder, the venv, its bin and the command, and every site-packages with the package in it."""
@@ -61,9 +71,9 @@ def check_program(where, owner=0):
     for path in paths:
         if not path.exists():
             continue
-        info = path.lstat()
-        if info.st_uid != owner or info.st_mode & 0o022:
-            raise Refused(f"refusing: {path} must be owned by root and writable by root only. Install with install.sh, which makes {venv.parent} that way.")
+        if not writable_by_others(path, owner):
+            continue
+        raise Refused(f"refusing: {path} must be owned by root and writable by root only. Install with install.sh, which makes {venv.parent} that way.")
 
 
 def check_account(user):

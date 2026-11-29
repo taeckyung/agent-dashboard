@@ -106,8 +106,7 @@ def check_source(record, root):
         raise SystemExit(f"this system install was made from {record['source']}, not from {src}: run 'sudo sh install.sh' from the checkout again instead of update")
     if root is None:
         for path in [src, *src.rglob("*")]:
-            info = path.lstat()
-            if info.st_uid != 0 or info.st_mode & 0o022:
+            if system_service.writable_by_others(path):
                 raise SystemExit(f"refusing to update: {path} is not root's alone. Run 'sudo sh install.sh' from the checkout again.")
 
 
