@@ -16,7 +16,7 @@ from . import auth
 from .i18n import html_lang, js_words, t as tr
 from . import mdhtml
 from .activity import ERROR, NOTICE, QUESTION, one_line, typed
-from .board import DONE, OLD_DAYS, RECORD, STALLED, USER, WAITING
+from .board import DONE, OLD_DAYS, RECORD, STALLED, USER, WAITING, app_badge
 from .flowchart import flow_list, flow_svg
 from . import store
 from .store import base
@@ -143,7 +143,7 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
         + '</div></details>'
         f'<div class="usage">{esc(USAGE or tr("사용량 확인 중"))}</div>'
     )
-    return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}">{"".join(rows)}</div>'
+    return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}" data-badge="{app_badge(threads)}">{"".join(rows)}</div>'
 
 
 def session_item(thread, current=None):

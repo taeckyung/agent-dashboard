@@ -335,6 +335,7 @@ async def decide(client, request, render, look=None, noted=None):
 
 
 core.agent_turn, runner.read_stream, core.record, approvals.decide = live_turn, traced_stream, recorded, decide
+core.users_waiting = lambda thread: bool(QUEUED.get(thread))  # a message sent while a chain runs goes after the running turn, before the handoffs left
 
 
 async def press(thread, ts, pressed, checks):

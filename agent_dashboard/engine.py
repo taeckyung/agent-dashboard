@@ -184,6 +184,7 @@ def stop_thread(thread):
     """Stop the handoff chain and kill the turns still running. Returns how many were killed."""
     STOPPED.add(thread)
     STOPS[thread] = STOPS.get(thread, 0) + 1
+    HELD.pop(thread, None)
     approvals.cancel(thread)  # buttons still waiting for a click turn into a 'stopped' note
     procs = [p for p in RUNNING.get(thread, ()) if p.returncode is None]
     for proc in procs:
@@ -625,11 +626,40 @@ async def run_step(client, channel, thread, names, members, slash=None, plan=Fal
     return following
 
 
+HELD: dict[str, dict] = {}  # thread -> {agent: transcript length when its handoff was held back for a waiting message of the user}
+
+
+def users_waiting(thread):
+    """True when a message of the user waits behind the chain: it goes before the handoffs left. The web sets this; Slack keeps its order."""
+    return False
+
+
+def hold(thread, names):
+    """Keep handoffs for after the user's waiting message."""
+    at, held = len(STATE["threads"].get(thread, [])), HELD.setdefault(thread, {})
+    for name in names:
+        held.setdefault(name, at)
+
+
+def resume(thread):
+    """The handoffs held back, without the agents that spoke since: their turn already came."""
+    transcript = STATE["threads"].get(thread, [])
+    return [name for name, at in HELD.pop(thread, {}).items() if all(speaker != name for speaker, _ in transcript[at:])]
+
+
 async def run_chain(client, channel, thread, starters, members, slash=None, plan=False):
-    """Run agents, following their handoffs, for at most MAX_ROUNDS steps. slash and plan apply to the starters only."""
+    """Run agents, following their handoffs, for at most MAX_ROUNDS steps. slash and plan apply to the starters only.
+
+    Between steps a waiting message of the user goes first: the handoffs left are held, and run as a chain of their own
+    once the chain of that message is over.
+    """
     STOPPED.discard(thread)
-    step, spoken, status, current = 0, set(), None, starters
+    step, spoken, status, current, yielded = 0, set(), None, starters, False
     while current and thread not in STOPPED and step < MAX_ROUNDS:
+        if step and users_waiting(thread):
+            hold(thread, current)
+            current, yielded = [], True
+            break
         step += 1
         if step == 2:
             status = await client.chat_postMessage(
@@ -640,13 +670,16 @@ async def run_chain(client, channel, thread, starters, members, slash=None, plan
         spoken.update(current)
         current = await run_step(client, channel, thread, current, members, slash if step == 1 else None, plan and step == 1)
     closers = [m for m in members if AGENTS[m].get("final") and m not in {base(n) for n in spoken}]
-    if step >= 3 and closers and thread not in STOPPED:
+    if step >= 3 and closers and thread not in STOPPED and not yielded:
         await run_step(client, channel, thread, closers, members)
     if status:
         done = t("중단됨.") if thread in STOPPED else t("협업 종료 ({n}단계).", n=step)
         if current and step >= MAX_ROUNDS and thread not in STOPPED:
             done = t("최대 단계({n})에 도달해 멈춤. 이어가려면 메시지를 보낼 것.", n=MAX_ROUNDS)
         await client.chat_update(channel=channel, ts=status["ts"], text=done, blocks=[])
+    held = [] if yielded or thread in STOPPED or users_waiting(thread) else resume(thread)
+    if held:  # the handoffs that waited for this chain: a chain of their own, with its own steps
+        await run_chain(client, channel, thread, held, members)
 
 
 def stop_blocks(thread, step):

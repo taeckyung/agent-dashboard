@@ -196,6 +196,16 @@ def find(channel, stem, web=None, asking=None, meta=None):
     return load(path, dt.datetime.now(), web or {}, asking, meta) if path else None
 
 
+def app_badge(threads):
+    """What the app icon shows: the number of sessions waiting for the user; "dot" when nothing runs and a reply is not yet seen; else 0."""
+    waiting = sum(1 for t in threads if t["status"] == WAITING and not t.get("archived"))
+    if waiting:
+        return waiting
+    if any(t["status"] == RUNNING for t in threads):
+        return 0
+    return "dot" if any(t.get("unread") for t in threads) else 0
+
+
 def search(threads, query):
     """(thread, snippet) for the threads whose title or text holds the query, whatever the case."""
     needle, found = query.lower(), []

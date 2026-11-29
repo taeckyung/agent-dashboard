@@ -249,6 +249,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
 .plain { margin:0; font:12.5px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
 .pane .ph .btn { margin-left:auto; }
 .pane .ph .btn + .x { margin-left:0; }
+.pane .ph form.xf { margin-left:auto; }
 .file { display:inline-flex; align-items:center; gap:8px; font-size:13px; padding:5px 6px 5px 10px; border:1px solid var(--line); border-radius:8px; color:var(--mid); background:var(--bg); max-width:280px; }
 .file span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .file button { border:0; background:none; color:var(--soft); font-size:15px; line-height:1; padding:2px 5px; }

@@ -582,10 +582,10 @@
     if (open) $("textarea", form).focus();
   });
 
-  // The app icon shows how many sessions have a reply not yet seen, as the sidebar counts them.
+  // The app icon shows the server's state: the number of sessions waiting for the user, a dot when all work is done and a reply is not yet seen, else nothing.
   function showBadge() {
-    const n = Number($(".side")?.dataset.unread || 0);
-    if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+    const state = $(".side")?.dataset.badge || "0";
+    if (navigator.setAppBadge) (state === "dot" ? navigator.setAppBadge() : Number(state) ? navigator.setAppBadge(Number(state)) : navigator.clearAppBadge()).catch(() => {});
   }
   // Back in view on a session: what it shows is seen now, not when the waiting live request returns.
   document.addEventListener("visibilitychange", () => {

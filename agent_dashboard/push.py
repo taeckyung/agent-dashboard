@@ -147,7 +147,7 @@ SENDER = deliver  # replaced in tests
 def notify(thread, badge=0):
     """One push about a session to every browser, sent at the same time. A subscription reported as gone (404, 410) is deleted.
 
-    badge: the web sessions with replies not yet seen, for the app icon.
+    badge: what the app icon shows, from board.app_badge: a number, "dot" or 0.
     """
     payload = json.dumps({"title": t(thread["status"]), "body": redact.redact(thread["title"]), "url": thread["url"], "badge": badge}, ensure_ascii=False)
     found = subs()
@@ -179,7 +179,7 @@ def poll(threads, quiet=()):
         if before and not first and worth_a_push(thread, before):
             changed.append(thread)
         LAST[thread["id"]] = look_of(thread)
-    badge = sum(1 for t in threads if t["web"] and t.get("unread"))
+    badge = board.app_badge([t for t in threads if t["web"]])
     for thread in changed if ready() else []:
         notify(thread, badge)
 
@@ -255,7 +255,7 @@ WORKER = """self.addEventListener("install", (event) => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 self.addEventListener("push", (event) => {
   const data = event.data ? event.data.json() : {};
-  const badge = !("badge" in data && self.navigator.setAppBadge) ? Promise.resolve() : data.badge ? self.navigator.setAppBadge(data.badge) : self.navigator.clearAppBadge();
+  const badge = !("badge" in data && self.navigator.setAppBadge) ? Promise.resolve() : data.badge === "dot" ? self.navigator.setAppBadge() : data.badge ? self.navigator.setAppBadge(data.badge) : self.navigator.clearAppBadge();
   event.waitUntil(Promise.all([badge.catch(() => {}), self.registration.showNotification(data.title || "Agents", {
     body: data.body || "", tag: data.url || "agents", renotify: true, icon: "/icon-192.png", data: { url: data.url || "/" },
   })]));

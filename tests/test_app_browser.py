@@ -159,8 +159,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, real_dock_page().replace(pages.composer(PATH + "/say", "답하거나 이어서 지시"), pages.composer(PATH + "/say", "답하거나 이어서 지시", answering={"key": "3:0", "question": "재시작할까요?"})).encode())
         if path in ("/side", "/side-list"):
             return self.answer(200, side_page(path == "/side-list").encode())
-        if path == "/badge":  # a sidebar counting three sessions with replies not yet seen
-            return self.answer(200, session(Handler.lines, '<div class="side" data-unread="3"></div>').encode())
+        if path == "/badge":  # a sidebar with three sessions waiting for the user
+            return self.answer(200, session(Handler.lines, '<div class="side" data-unread="5" data-badge="3"></div>').encode())
+        if path == "/badge-dot":  # a sidebar where all work is done and a reply is not yet seen
+            return self.answer(200, session(Handler.lines, '<div class="side" data-unread="2" data-badge="dot"></div>').encode())
+        if path == "/badge-running":  # a sidebar with replies not yet seen while an agent still runs
+            return self.answer(200, session(Handler.lines, '<div class="side" data-unread="2" data-badge="0"></div>').encode())
         if path == "/btw-page":
             return self.answer(200, btw_page().encode())
         if path == "/btw-page/live" and Handler.btw_v and f"v={Handler.btw_v}&" not in self.path:
@@ -371,13 +375,16 @@ def stop_button(browser, origin):
 
 def app_badge(browser, origin):
     page = browser.new_page(viewport={"width": 1200, "height": 700})
-    page.add_init_script("window.badges = []; navigator.setAppBadge = n => (badges.push(n), Promise.resolve()); navigator.clearAppBadge = () => (badges.push(0), Promise.resolve());")
+    page.add_init_script("window.badges = []; navigator.setAppBadge = n => (badges.push(n === undefined ? 'dot' : n), Promise.resolve()); navigator.clearAppBadge = () => (badges.push(0), Promise.resolve());")
+    last = lambda: (page.wait_for_function("window.badges.length > 0"), page.evaluate("badges[badges.length - 1]"))[1]
     page.goto(origin + "/badge")
-    page.wait_for_function("window.badges.length > 0")
-    check("the app icon gets the sidebar's count of sessions not yet seen", page.evaluate("badges[badges.length - 1]") == 3)
+    check("the app icon gets the number of sessions waiting for the user, not the unseen count", last() == 3)
+    page.goto(origin + "/badge-dot")
+    check("all work done with a reply not yet seen puts a dot on the app icon", last() == "dot")
+    page.goto(origin + "/badge-running")
+    check("a reply not yet seen while an agent runs clears the app icon", last() == 0)
     page.goto(origin + PATH)
-    page.wait_for_function("window.badges.length > 0")
-    check("no session unseen clears the app icon", page.evaluate("badges[badges.length - 1]") == 0)
+    check("a sidebar without a state clears the app icon", last() == 0)
     page.close()
 
 

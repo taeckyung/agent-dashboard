@@ -177,6 +177,12 @@ if "REHAND" in prompt.split("[사용자]")[-1] and role == "기획자":
     text += "\\nHANDOFF: 연구원"
 if "TARDY" in prompt.split("[사용자]")[-1] and role == "기획자" and "@" not in prompt:
     text += "\\nHANDOFF: 연구원"
+if "RELAY" in prompt.split("[사용자]")[-1] and role == "기획자":  # a chain of three: 기획자 -> 연구원 -> 리뷰어, each turn taking a moment
+    text += "\\nHANDOFF: 연구원"
+if "RELAY" in prompt and role == "연구원":
+    text += "\\nHANDOFF: 리뷰어"
+if "RELAY" in prompt:
+    time.sleep(1.5)
 if "CHAIN" in prompt and role == "기획자" and n == 1:
     text += "\\nHANDOFF: 연구원"
 if "FORGOT" in prompt:
@@ -1407,6 +1413,25 @@ async def editing_edges():
     check("nor kept by an edit, which cannot tell whether it came before the cut", all(isinstance(f, dict) for f in engine.G["files"].get(thread, [])))
 
 
+async def queue_first():
+    """A message sent while a chain of handoffs runs goes right after the running turn; the handoffs left follow it."""
+    url, thread = await start("RELAY 세 단계로 넘겨 줘")
+    await until(lambda: "기획자" in engine.LIVE.get(thread, {}))
+    await post(url + "/say", {"text": "QUEUEDNOW 먼저 처리할 말"})
+    queued = list(engine.QUEUED.get(thread, []))
+    await until(idle, 30)
+    t = by()[thread]
+    order = [(e["speaker"], "QUEUEDNOW" in e["text"]) for e in t["entries"] if e["speaker"] != "정리"]  # the closing record may follow a long chain
+    check("a message sent during a chain waits only for the running turn, then goes before the handoffs left",
+          queued == ["QUEUEDNOW 먼저 처리할 말"] and order == [("사용자", False), ("기획자", False), ("사용자", True), ("기획자", False), ("연구원", False), ("리뷰어", False)])
+    lead = [c for c in calls() if c["role"] == "기획자" and "QUEUEDNOW" in c["prompt"]]
+    check("the lead answers the waiting message in its own turn", len(lead) == 1)
+    check("the handoffs held back run afterwards, once each, and nothing stays held", [c["role"] for c in calls() if "RELAY" in c["prompt"]][-2:] == ["연구원", "리뷰어"] and not core.HELD.get(thread))
+    core.hold(thread, ["연구원"])
+    core.stop_thread(thread)
+    check("a stop drops the handoffs held back too", not core.HELD.get(thread))
+
+
 async def moving():
     for name in ("옮길곳", "다른폴더"):
         await post("/topic", {"name": name})
@@ -1836,8 +1861,14 @@ async def push_changes():
     check("a session brought over from Slack is learned, not announced", len(sent) == 4 and sent[3][1]["url"].endswith("_6"))
     push.poll([row("5", "진행 중")], quiet={"5"}); push.poll([row("5", "입력 대기", wait=["2:0"])], quiet={"5"})
     check("a brought-over session that runs again and asks is announced like any other", len(sent) == 5)
-    push.poll([row("10", "진행 중")]); push.poll([{**row("10", "입력 대기", wait=["1:0"]), "unread": True}, {**row("2", "완료"), "unread": True}, {**row("3", "완료", web=False), "unread": True}])
-    check("a push carries the number of web sessions with replies not yet seen, for the app icon", sent[-1][1].get("badge") == 2)
+    push.poll([row("10", "진행 중")]); push.poll([row("10", "입력 대기", wait=["1:0"]), row("11", "입력 대기", wait=["1:0"]), {**row("2", "완료"), "unread": True}, row("3", "입력 대기", web=False, wait=["1:0"])])
+    check("a push carries the number of web sessions waiting for the user, for the app icon", sent[-1][1].get("badge") == 2)
+    badge = lambda *rows: board.app_badge([{"archived": False, "unread": False, **r} for r in rows])
+    check("app icon: a new reply while an agent still runs shows nothing", badge(row("1", "진행 중"), {**row("2", "완료"), "unread": True}) == 0)
+    check("app icon: all work done with a reply not yet seen shows a dot", badge(row("1", "완료"), {**row("2", "완료"), "unread": True}) == "dot")
+    check("app icon: all done and everything seen shows nothing", badge(row("1", "완료"), row("2", "완료")) == 0)
+    check("app icon: sessions waiting for the user show their number, even while another runs", badge(row("1", "입력 대기", wait=["1:0"]), row("2", "입력 대기", wait=["1:0"]), row("3", "진행 중"), {**row("4", "완료"), "unread": True}) == 2)
+    check("app icon: an archived waiting session is not counted", badge({**row("1", "입력 대기", wait=["1:0"]), "archived": True}, {**row("2", "완료"), "unread": True}) == "dot")
     answers["https://fcm.googleapis.com/fcm/send/a"] = 500
     push.poll([row("1", "진행 중")]); push.poll([row("1", "입력 대기", n=9, wait=["9:0"])])
     check("a push service that fails keeps the subscription", len(push.subs()) == 1)
@@ -1883,6 +1914,7 @@ async def unread_marks():
     side = (await get("/?topic=general"))[1]
     unread = lambda html: int(re.search(r'class="side" data-unread="(\d+)"', html).group(1))
     check("a session with a reply not yet seen is marked in the sidebar and counted", f'class="it sub fresh" href="{url}"' in side and unread(side) >= 1)
+    check("the sidebar carries the app icon state the server worked out from every session", f'data-badge="{board.app_badge(list(by().values()))}"' in side)
     n = unread(side)
     page = (await get(url))[1]
     check("opening the session marks it seen", f'class="it sub on" href="{url}"' in page and unread(page) == n - 1)
@@ -2135,7 +2167,7 @@ async def main():
     old_logs()
     scan_cache()
     markdown()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)
