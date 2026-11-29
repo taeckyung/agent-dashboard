@@ -10,7 +10,7 @@
 # Run from a checkout it installs that checkout; run on its own it fetches the repository below.
 set -eu
 
-REPO_URL=""  # the GitHub repository to fetch when run outside a checkout; empty until it is published
+REPO_URL="https://github.com/taeckyung/agent-dashboard.git"  # the GitHub repository to fetch when run outside a checkout
 
 MODE=system
 if [ "${1:-}" = "--user-install" ]; then

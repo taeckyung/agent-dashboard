@@ -83,13 +83,20 @@ def main():
 
         alone = tmp / "alone"
         alone.mkdir()
-        shutil.copy(SRC / "install.sh", alone / "install.sh")
+        original = (SRC / "install.sh").read_text()
+        (alone / "install.sh").write_text(original.replace(original.split("REPO_URL=", 1)[1].split("\n", 1)[0], '""'))
         done = subprocess.run(["sh", str(alone / "install.sh"), "--user-install"], env=env, capture_output=True, text=True, timeout=60)
-        check("outside a checkout with no repository address set, install.sh stops and says why", done.returncode != 0 and "checkout" in done.stderr and not (home / ".local" / "share" / "agent-dashboard" / "venv").exists())
+        check("outside a checkout with no repository address set, install.sh stops and says why", done.returncode != 0 and "checkout" in done.stderr and not (base / "venv").exists())
+        (alone / "install.sh").write_text(original.replace(original.split("REPO_URL=", 1)[1].split("\n", 1)[0], f'"{SRC}"'))  # this checkout as the repository: no network
+        done = subprocess.run(["sh", str(alone / "install.sh"), "--user-install"], env=env, capture_output=True, text=True, timeout=600)
+        record = json.loads((base / "install.json").read_text()) if (base / "install.json").exists() else {}
+        check("run on its own, install.sh clones the repository into ~/.local/share/agent-dashboard/src and installs it" + ("" if done.returncode == 0 else f": {done.stderr[-500:]}"),
+              done.returncode == 0 and (base / "src" / ".git").is_dir() and record.get("repo") == str(SRC) and record.get("source") == str(base / "src"))
+        subprocess.run(["agent-dashboard", "uninstall"], env=env, capture_output=True, text=True, timeout=120)
 
         script = (SRC / "install.sh").read_text()
         top = [line for line in script.splitlines() if line.startswith("REPO_URL=")]
-        check("install.sh: the repository address is one variable near the top", len(top) == 1 and script.index("REPO_URL=") < script.index("PYTHON="))
+        check("install.sh: the repository address is one variable near the top, set to the public repository", len(top) == 1 and script.index("REPO_URL=") < script.index("PYTHON=") and "github.com/taeckyung/agent-dashboard" in top[0])
         system = script[script.index('if [ "$MODE" = system ]; then\n    BASE='):]
         check("install.sh: the system install puts root's program in /opt/agent-dashboard with umask 022 (the service account reads, never writes)", 'BASE=/opt/agent-dashboard' in system and "umask 022" in script)
         check("install.sh: the system install never runs anything as the service account before finish-install", "sudo -u" not in script)

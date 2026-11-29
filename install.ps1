@@ -6,7 +6,7 @@
 param([int]$Port = 0)
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = ""  # the GitHub repository to fetch when run outside a checkout; empty until it is published
+$RepoUrl = "https://github.com/taeckyung/agent-dashboard.git"  # the GitHub repository to fetch when run outside a checkout
 
 $Python = $null
 foreach ($version in "3.14", "3.13", "3.12") {
