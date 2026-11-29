@@ -31,7 +31,7 @@ def main():
     if os.name == "nt":
         print("SKIP install.sh is for Linux and macOS")
         sys.exit(0)
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-installer-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-installer-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     try:
         home, bin_dir, log = tmp / "home", tmp / "bin", tmp / "calls.log"
         home.mkdir()

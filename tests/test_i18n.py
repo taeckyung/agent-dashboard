@@ -112,7 +112,7 @@ def life_of_a_session(web, language):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-i18n-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-i18n-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     try:
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
@@ -134,6 +134,9 @@ def main():
                     roles = json.loads((home / "data" / "agents.json").read_text())
                     check("en: the agents carry English names and the lead is the planner", "planner" in roles and "기획자" not in roles)
                     log = next((home / "data" / "logs" / "general").glob("*.md")).read_text(encoding="utf-8")
+                    probe = "import asyncio; from agent_dashboard import engine, skills; print([r['desc'] for r in skills.catalog() if r['name'] == 'btw'][0]); print(engine.help_text()); print(asyncio.run(engine.cmd_btw('general', '1.0', '/btw')))"
+                    words = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                    check("en: /btw is in English in the / menu, the help and its usage note", words.returncode == 0 and "/btw" in words.stdout and "side question" in words.stdout and not HANGUL.search(words.stdout))
                     masked = subprocess.run([sys.executable, "-c", "from agent_dashboard import redact; print(redact.redact('token=abcd1234efgh'))"], env=env, capture_output=True, text=True).stdout
                     check("M6: what hides a secret is written in English", "token=" in masked and not HANGUL.search(masked))
                     bodies = "\n".join(line for line in log.splitlines() if not line.startswith("### "))  # headings hold speaker ids and kinds the board reads back

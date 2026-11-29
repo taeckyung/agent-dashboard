@@ -1130,7 +1130,7 @@ async def commands():
     data = json.loads(body)
     names = [c["name"] for c in data["commands"]]
     by_name = {c["name"]: c for c in data["commands"]}
-    check("the menu offers the workplace's own commands first, then what Claude Code lists", code == 200 and names[:11] == ["model", "effort", "compact", "clear", "stop", "usage", "agents", "plan", "assign", "cwd", "help"] and names[11:] == ["review", "plug:tool", "context"] and names.count("compact") == 1)
+    check("the menu offers the workplace's own commands first, then what Claude Code lists", code == 200 and names[:12] == ["model", "effort", "compact", "clear", "stop", "usage", "btw", "agents", "plan", "assign", "cwd", "help"] and names[12:] == ["review", "plug:tool", "context"] and names.count("compact") == 1)
     check("/help, /assign, /cwd are offered in the menu as the workplace's own commands", all(by_name.get(n, {}).get("kind") == "명령" and by_name[n]["desc"] for n in ("help", "assign", "cwd")))
     check("descriptions come from the skill files, kinds tell them apart", by_name["review"]["desc"] == "코드를 검토함 <b>" and by_name["plug:tool"]["desc"] == "플러그인 도구" and (by_name["review"]["kind"], by_name["context"]["kind"], by_name["model"]["kind"]) == ("스킬", "Claude Code", "명령"))
     check("agents are offered for @", data["agents"] == [*NAMES, "모두"] and 'class="menu" hidden' in (await get("/?topic=general"))[1])
@@ -1143,6 +1143,15 @@ async def commands():
     await post(url + "/say", {"text": "/model opus"})
     await until(idle)
     check("'/model' is the workplace's own command", engine.view(thread)["options"].get("model") == "opus" and "opus" in engine.view(thread)["notes"][-1][1])
+    sid, said = store.STATE["sessions"][f"{thread}|기획자"], len(store.STATE["threads"][thread])
+    await post(url + "/say", {"text": "/btw 지금 뭐 하는 중?"})
+    await until(idle)
+    last, notes = calls()[-1], engine.view(thread)["notes"]
+    check("'/btw' asks the lead from a fork of its session", last["role"] == "기획자" and last["args"][last["args"].index("--resume") + 1] == sid and "--fork-session" in last["args"] and "지금 뭐 하는 중?" in last["prompt"])
+    check("'/btw' shows the question and the answer as a note, outside the transcript and the log", "지금 뭐 하는 중?" in notes[-1][1] and "기획자" in notes[-1][1] and len(store.STATE["threads"][thread]) == said and "/btw" not in "".join(e["text"] for e in by()[thread]["entries"]))
+    check("'/btw' leaves the lead's session id as it was", store.STATE["sessions"][f"{thread}|기획자"] == sid)
+    tools = lambda name: last["args"][last["args"].index(name) + 1] if name in last["args"] else None
+    check("'/btw' may only read: Read, Grep and Glob, and asks no approval", tools("--tools") == "Read,Grep,Glob" and tools("--allowedTools") == "Read,Grep,Glob" and "--permission-prompt-tool" not in last["args"] and "--strict-mcp-config" in last["args"])
     n = len(calls())
     await post(url + "/say", {"text": "/home/alice/x.txt 파일을 봐 줘"})
     await until(idle)
@@ -1155,7 +1164,7 @@ async def commands():
     check("a name Claude Code already uses is refused even before the menu was ever opened", "이미 있는" in early and not (ROOT / "skills" / "context").exists() and skills.CACHE["names"] == kept)
     check("a command cannot start a session, a skill can", (await post("/new", {"channel": "general", "text": "/model opus"}))[0] == 400)
     page = (await get("/skills"))[1]
-    check("the skills page shows the form and no skill made here yet", "여기서 만든 스킬 없음" in page and 'action="/skills"' in page and "모두 14개" in page)
+    check("the skills page shows the form and no skill made here yet", "여기서 만든 스킬 없음" in page and 'action="/skills"' in page and "모두 15개" in page)
     code, _, where = await post("/skills", {"name": "my-check", "desc": "점검 목록을\n따름", "body": "1. 확인\n2. <script>x</script>"})
     made = ROOT / "skills" / "my-check" / "SKILL.md"
     check("a skill is saved where Claude Code reads personal skills, in its format", code == 303 and where == "/skills" and made.read_text() == '---\nname: my-check\ndescription: "점검 목록을 따름"\n---\n\n1. 확인\n2. <script>x</script>\n' and skills.made() == ["my-check"])

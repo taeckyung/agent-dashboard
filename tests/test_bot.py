@@ -134,6 +134,9 @@ if "MEDIUM" in prompt:
     text = "가" * 1200
 if prompt.startswith("/compact"):
     text = ""
+if "BTW" in prompt:
+    text = f"{role} 곁가지 답 fork={'--fork-session' in args}\\nHANDOFF: 리뷰어\\nASK: 이것도 정할까?"
+    sid = "f-" + uuid.uuid4().hex[:6] if "--fork-session" in args else sid
 show = lambda d: d["behavior"] + ":" + json.dumps(d.get("updatedInput", {}).get("answers") or d.get("message") or "", ensure_ascii=False)
 if "ASKONE" in prompt:
     text = "답 " + show(approve([("AskUserQuestion", {"questions": [question("어느 색?", ["빨강", "파랑"], header="색")]})])[0])
@@ -940,6 +943,45 @@ async def sessions(c):
     check("old messages are not fed again after /clear", row["prompt"] == "[사용자] @리뷰어 SLOW 진행 중\n\n[리뷰어] 리뷰어 turn2\n\n[사용자] @연구원 초기화 후")
 
 
+async def btw(c):
+    """/btw: a side question answered from a copy of an agent's session while the work goes on."""
+    ch = {"channel": "CP"}
+    await send(c, "@연구원 처음", "1350.1", thread="1350.0", **ch)
+    sid, before = bot.STATE["sessions"]["1350.0|연구원"], len(bot.STATE["threads"]["1350.0"])
+    slow = asyncio.create_task(send(c, "@리뷰어 SLOW 진행 중", "1350.2", thread="1350.0", **ch))
+    await asyncio.sleep(0.2)
+    k = len(agents_only())
+    await send(c, "/btw @연구원 BTW 이건 뭐야?", "1350.3", thread="1350.0", **ch)
+    row = agents_only()[-1]
+    check("/btw answers while another agent's turn still runs", not slow.done() and len(agents_only()) == k + 1 and row["role"] == "연구원")
+    check("/btw reads a fork of the named agent's session", flag(row["args"], "--resume") == sid and "--fork-session" in row["args"] and "BTW 이건 뭐야?" in row["prompt"])
+    read_only = lambda args: flag(args, "--tools") == "Read,Grep,Glob" and flag(args, "--allowedTools") == "Read,Grep,Glob" and "--strict-mcp-config" in args and "--mcp-config" not in args and "--permission-prompt-tool" not in args
+    check("/btw may only read: Read, Grep and Glob, no approval host, no other MCP server", read_only(row["args"]))
+    first = next(r for r in agents_only() if r["role"] == "연구원" and "처음" in r["prompt"])
+    check("an agent's own turn keeps its tools and its approval host", "--tools" not in first["args"] and "--permission-prompt-tool" in first["args"])
+    answer = c.posts[-1]
+    check("/btw shows the question and the answer in the thread", answer["thread_ts"] == "1350.0" and "BTW 이건 뭐야?" in answer["text"] and "연구원 곁가지 답 fork=True" in answer["text"])
+    check("/btw ignores the HANDOFF and ASK lines of its answer", "HANDOFF" not in answer["text"] and "ASK:" not in answer["text"] and "이것도 정할까" not in answer["text"])
+    await slow
+    check("the running turn was not stopped by /btw", any(p.get("username") == "리뷰어" and p["text"] == "리뷰어 turn1" and p["thread_ts"] == "1350.0" for p in c.posts))
+    check("/btw leaves the agent's own session id as it was", bot.STATE["sessions"]["1350.0|연구원"] == sid)
+    talk = bot.STATE["threads"]["1350.0"]
+    check("/btw is kept out of the transcript the agents read", len(talk) == before + 2 and not any("BTW" in text for _, text in talk))
+    check("no turn followed /btw's HANDOFF line", not any(r["role"] == "리뷰어" and "BTW" in r["prompt"] for r in agents_only()))
+    await send(c, "@연구원 다음 턴", "1350.4", thread="1350.0", **ch)
+    check("a later turn's prompt carries no /btw question or answer", "BTW" not in agents_only()[-1]["prompt"] and "곁가지" not in agents_only()[-1]["prompt"])
+    await send(c, "/btw @개발자 BTW 세션 없음", "1350.5", thread="1350.0", **ch)
+    row = agents_only()[-1]
+    check("/btw to an agent with no session gets the thread's talk, no resume", row["role"] == "개발자" and "--resume" not in row["args"] and "[사용자] @연구원 처음" in row["prompt"] and "BTW 세션 없음" in row["prompt"])
+    check("/btw does not keep a session for that agent", "1350.0|개발자" not in bot.STATE["sessions"])
+    await send(c, "/btw BTW 이름 없이", "1350.6", thread="1350.0", **ch)
+    check("/btw without a name goes to the lead of the channel", agents_only()[-1]["role"] == bot.members_of("CP")[0] if bot.LEAD not in bot.members_of("CP") else agents_only()[-1]["role"] == bot.LEAD)
+    k = len(agents_only())
+    await send(c, "/btw", "1350.7", thread="1350.0", **ch)
+    check("/btw with no question explains itself and runs nothing", len(agents_only()) == k and "/btw" in c.posts[-1]["text"])
+    check("help lists /btw", "/btw" in bot.help_text())
+
+
 async def skills(c):
     """'/name args' runs a skill or slash command."""
     ch = {"channel": "CP"}
@@ -1069,7 +1111,7 @@ async def asking(c):
 async def main():
     c = FakeClient()
     await bot.start_approvals(c)
-    for part in (basics, routing, handoffs, long_answers, folders, gui, editing, lead_and_copies, thread_options, usage, sessions, skills, questions, plans, failures, asking):
+    for part in (basics, routing, handoffs, long_answers, folders, gui, editing, lead_and_copies, thread_options, usage, sessions, btw, skills, questions, plans, failures, asking):
         await part(c)
     body = next((ROOT / "logs" / "topic-ai").glob("*_400.0.md")).read_text(encoding="utf-8")
     check("log keeps speakers and the handoff note", all(s in body for s in ["### 사용자", "### 연구원", "### 리뷰어", "→ 리뷰어에게 넘김"]))

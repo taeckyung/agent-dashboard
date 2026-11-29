@@ -130,7 +130,7 @@ def urlencode_list(fields):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-setup-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-setup-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     data, home, bin_dir, projects = tmp / "data", tmp / "home", tmp / "bin", tmp / "home" / "projects"
     for folder in (home, bin_dir, projects):
         folder.mkdir(parents=True, exist_ok=True)
@@ -141,7 +141,7 @@ def main():
         code, headers, _ = web.go("GET", "/")
         check("a fresh install sends the first visit to /setup", code == 303 and headers.get("Location") == "/setup")
         code, _, page = web.go("GET", "/setup")
-        check("the setup page finds claude on PATH and its version", code == 200 and str(claude) in page and "2.1.0" in page)
+        check("the setup page finds claude on PATH and its version", code == 200 and os.path.normcase(str(claude)) in os.path.normcase(page) and "2.1.0" in page)
         check("the setup page says when claude is not logged in, and how to log in", "not logged in" in page.lower() and "claude" in page and "/login" in page)
         check("a fresh install shows the setup in English", not HANGUL.search(page))
         check("push keys are made on the first start", (data / "env").is_file() and "VAPID_PRIVATE_KEY=" in (data / "env").read_text() and json.loads(web.go("GET", "/push/key")[2])["key"])

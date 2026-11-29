@@ -79,7 +79,7 @@ SKILL_RE = re.compile(r"(/[\w:-]+)(.*)", re.DOTALL)  # "/skill args"
 TARGET_RE = re.compile(r"\s*@(모두|all|[\w-]+(?:#[1-9])?)(?![\w#])")
 # Commands the bot answers itself, as "/name". clear, compact, model and effort win over Claude Code's own,
 # which would act on one throwaway process.
-COMMANDS = ("agents", "assign", "cwd", "stop", "model", "effort", "usage", "clear", "compact", "plan", "help")
+COMMANDS = ("agents", "assign", "cwd", "stop", "model", "effort", "usage", "clear", "compact", "plan", "btw", "help")
 THREAD_ONLY = ("/model", "/effort", "/clear", "/compact")
 PLAN_RE = re.compile(r"/plan\s+(.+)", re.DOTALL)
 

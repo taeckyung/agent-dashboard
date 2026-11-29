@@ -68,7 +68,7 @@ class Server:
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-auth-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-auth-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     data = tmp / "data"
     env = {**os.environ, "AGENT_DASHBOARD_HOME": str(data), "PYTHONPATH": str(SRC)}
     data.mkdir()

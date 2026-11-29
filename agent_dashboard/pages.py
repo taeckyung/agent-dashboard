@@ -584,7 +584,7 @@ def options_pane(thread, view, models, efforts):
     if view.get("sessions"):
         names = "".join(f"<option>{esc(name)}</option>" for name in view["sessions"])
         out += f'<h2>{tr("세션 압축")}</h2><form class="line" method="post" action="{esc(thread["url"])}/compact"><select name="agent">{names}</select><button class="btn">{tr("압축")}</button></form>'
-    return out + f'<p class="hint">{tr("글로도 가능: /model, /effort, /compact @이름, /clear, /usage, /agents")}</p>'
+    return out + f'<p class="hint">{tr("글로도 가능: /model, /effort, /compact @이름, /clear, /usage, /agents, /btw @이름 질문")}</p>'
 
 
 def manage_pane(thread, topics=()):

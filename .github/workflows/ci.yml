@@ -28,17 +28,16 @@ jobs:
         run: sudo apt-get install -y mupdf-tools
       - name: Tests
         env:
-          PYTHONIOENCODING: utf-8  # the checks print Korean words; a Windows pipe defaults to cp1252
+          PYTHONUTF8: "1"  # UTF-8 for the servers' output and for the tests reading it (Windows defaults to cp1252)
         run: |
           status=0
           for test in install auth setup service system_install installer i18n bot web; do
             [ -f "tests/test_$test.py" ] || continue
             echo "::group::test_$test"
-            python "tests/test_$test.py" > "out-$test.txt" 2>&1 || status=1
+            if python "tests/test_$test.py" > "out-$test.txt" 2>&1; then failed=0; else failed=1; status=1; fi
             cat "out-$test.txt"
             echo "::endgroup::"
-            # failed checks and crashes as annotations: they can be read without signing in to GitHub
-            grep -E "^FAIL |Traceback|Error:" "out-$test.txt" | head -20 | sed "s/^/::error title=test_$test::/" || true
+            [ $failed -eq 0 ] || python tests/ci/annotate.py "test_$test" "out-$test.txt"  # readable without signing in
           done
           exit $status
       - name: Browser test (Linux, Python 3.12)
@@ -75,7 +74,7 @@ jobs:
         run: |
           sh tests/ci/smoke_unix.sh > smoke.txt 2>&1; status=$?
           cat smoke.txt
-          grep -E "^FAIL " smoke.txt | sed "s/^/::error title=install-smoke::/" || true
+          [ $status -eq 0 ] || python3 tests/ci/annotate.py install-smoke smoke.txt
           exit $status
       - name: User install, update, uninstall (Windows)
         if: runner.os == 'Windows'
@@ -83,5 +82,5 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File tests\ci\smoke_windows.ps1 *> smoke.txt; $status = $LASTEXITCODE
           Get-Content smoke.txt
-          Select-String -Path smoke.txt -Pattern "^FAIL " | ForEach-Object { "::error title=install-smoke::" + $_.Line }
+          if ($status -ne 0) { python tests\ci\annotate.py install-smoke smoke.txt }
           exit $status

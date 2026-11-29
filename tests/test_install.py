@@ -51,13 +51,13 @@ def get(port, path="/"):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-install-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-install-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     try:
         home, bin_dir = tmp / "home", tmp / "bin"
         home.mkdir()
         bin_dir.mkdir()
-        fake = bin_dir / "claude"
-        fake.write_text("#!/bin/sh\necho '{\"type\": \"result\", \"result\": \"ok\"}'\n")
+        fake = bin_dir / ("claude.cmd" if os.name == "nt" else "claude")  # Windows runs no shebang script
+        fake.write_text("@echo {\"type\": \"result\", \"result\": \"ok\"}\r\n" if os.name == "nt" else "#!/bin/sh\necho '{\"type\": \"result\", \"result\": \"ok\"}'\n")
         fake.chmod(0o755)
         data = home / ".agent-dashboard"
         env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(SRC), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
@@ -112,9 +112,14 @@ def main():
         done = subprocess.run([sys.executable, "-c", turn], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(bare)}, capture_output=True, text=True)
         check("H2: agents from config.yaml without role files still get a system prompt", done.returncode == 0 and "boss" in done.stdout)
 
+        legacy = {**env, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}  # a Windows console or a redirected service log
+        speak = "from agent_dashboard import cli; cli.utf8_output(); print('공개 창구 거부: 한국어 로그')"
+        done = subprocess.run([sys.executable, "-c", speak], cwd=tmp, env=legacy, capture_output=True)
+        check("X1: with a cp1252 output the program still prints Korean (as UTF-8) instead of failing", done.returncode == 0 and "한국어 로그" in done.stdout.decode("utf-8", "replace"))
+
         probe = "import sys, agent_dashboard.store as s; print(s.CLAUDE)"
         out = subprocess.run([sys.executable, "-c", probe], cwd=tmp, env=env, capture_output=True, text=True).stdout.strip()
-        check("claude is found on PATH when no claude_bin is set", out == str(fake))
+        check("claude is found on PATH when no claude_bin is set", os.path.normcase(out) == os.path.normcase(str(fake)))  # Windows may say claude.CMD
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED")

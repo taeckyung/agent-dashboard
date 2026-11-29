@@ -26,7 +26,7 @@ def run(env, *args):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-service-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-service-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     home, data = tmp / "home", tmp / "data folder"  # a space, as in C:\\Users\\Jane Doe or /mnt/c/Program Files
     home.mkdir()
     env = {**os.environ, "PATH": "/opt/my tools" + os.pathsep + os.environ["PATH"], "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "APPDATA": str(home / "AppData"), "AGENT_DASHBOARD_HOME": str(data), "PYTHONPATH": str(SRC)}
@@ -37,9 +37,11 @@ def main():
             if system == "linux":
                 unit = home / ".config" / "systemd" / "user" / "agent-dashboard.service"
                 text = unit.read_text() if unit.exists() else ""
-                check("linux: a systemd user unit runs this python with serve and the port", f"ExecStart={sys.executable} -m agent_dashboard serve --port 8899" in text)
-                check("linux: the unit keeps the data folder and PATH of the install", f'Environment="AGENT_DASHBOARD_HOME={data}"' in text and 'Environment="PATH=' in text and "Restart=on-failure" in text)
-                check("M4: values with spaces are quoted in the unit", f'"AGENT_DASHBOARD_HOME={data}"' in text and 'Environment="PATH=/opt/my tools' in text)
+                q = lambda value: '"' + value.replace("\\", "\\\\") + '"'  # systemd: a backslash inside quotes is written twice
+                python = sys.executable if not any(c in sys.executable for c in ' "\\') else q(sys.executable)
+                check("linux: a systemd user unit runs this python with serve and the port", f"ExecStart={python} -m agent_dashboard serve --port 8899" in text)
+                check("linux: the unit keeps the data folder and PATH of the install", f"Environment={q('AGENT_DASHBOARD_HOME=' + str(data))}" in text and 'Environment="PATH=' in text and "Restart=on-failure" in text)
+                check("M4: values with spaces are quoted in the unit", q("AGENT_DASHBOARD_HOME=" + str(data)) in text and 'Environment="PATH=/opt/my tools' in text)
                 check("linux: the unit starts with the user session", "WantedBy=default.target" in text)
                 check("linux: install says how to keep it running after logout", "loginctl enable-linger" in done.stdout)
             elif system == "darwin":
@@ -53,6 +55,7 @@ def main():
                 launcher = data / "agent-dashboard-service.cmd"
                 text = launcher.read_text() if launcher.exists() else ""
                 check("Windows: a launcher runs this python with serve and the port", f'"{sys.executable}" -m agent_dashboard serve --port 8899' in text and f'set "AGENT_DASHBOARD_HOME={data}"' in text)
+                check("X1: the Windows launcher runs Python in UTF-8 mode, so Korean output in service.log cannot fail on cp1252", 'set "PYTHONUTF8=1"' in text)
                 check("Windows: install names the scheduled task it would create", "schtasks /Create" in done.stdout and "ONLOGON" in done.stdout)
             gone = run(env, "service", "uninstall", "--no-start", "--platform", system)
             files = {"linux": home / ".config" / "systemd" / "user" / "agent-dashboard.service", "darwin": home / "Library" / "LaunchAgents" / "dev.agent-dashboard.plist", "win32": data / "agent-dashboard-service.cmd"}

@@ -6,6 +6,13 @@ import os
 import sys
 
 
+def utf8_output():
+    """Print in UTF-8 whatever the console or log file expects (a Windows default is cp1252, which has no Korean)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and (stream.encoding or "").lower().replace("-", "") != "utf8":
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def serve(args):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         sys.exit("refusing to run as root: the agents would run every command as root. Use 'sudo agent-dashboard service install --system', which runs it as an account of its own.")
@@ -126,4 +133,5 @@ def main(argv=None):
     commands.add_parser("password", help="set the login password (read from stdin when not a terminal)").set_defaults(func=password)
     commands.add_parser("slack", help="start the Slack front (needs the slack extra)").set_defaults(func=slack)
     args = parser.parse_args(argv)
+    utf8_output()
     args.func(args)

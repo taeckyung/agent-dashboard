@@ -86,7 +86,7 @@ def index(calls, start):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-system-"))
+    tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-system-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     try:
         bin_dir, venv = setup(tmp)
         root = tmp / "root"

@@ -73,6 +73,7 @@ def windows_launcher(cmd):
     args = " ".join(cmd[1:])
     return (
         "@echo off\r\n"
+        'set "PYTHONUTF8=1"\r\n'  # UTF-8 for output and files: service.log takes Korean words a cp1252 default cannot write
         f'set "AGENT_DASHBOARD_HOME={store.BASE}"\r\n'
         f'set "PATH={os.environ.get("PATH", "")}"\r\n'
         f'"{cmd[0]}" {args} >> "{store.BASE / "service.log"}" 2>&1\r\n'

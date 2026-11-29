@@ -35,6 +35,7 @@ HELP_EN = (
     "`/compact @name` compact that agent's session. Without a name, the lead's\n"
     "`/clear` reset every agent session of this session\n"
     "`/usage` the plan usage now and when it resets\n"
+    "`/btw @name question` a side question, answered without stopping the work. Without a name, the lead answers. Neither enters the talk the agents read\n"
     "`/plan message` run in plan mode. The agent's plan comes back with approve/reject buttons"
 )
 
@@ -59,6 +60,7 @@ def help_text():
         "`/compact @이름` 그 에이전트의 세션 압축. 이름을 빼면 진행 담당\n"
         "`/clear` 이 스레드의 세션을 모두 초기화\n"
         "`/usage` 지금의 주간 사용량과 초기화 시각\n"
+        "`/btw @이름 질문` 진행 중인 작업을 멈추지 않고 곁가지 질문에만 답함. 이름을 빼면 진행 담당. 문답은 다른 에이전트가 읽는 대화에 들어가지 않음\n"
         "`/plan 메시지` 계획 모드로 실행. 에이전트가 계획을 올리면 승인/거부 버튼으로 답함"
     )
 
@@ -189,12 +191,19 @@ def stop_thread(thread):
     return len(procs)
 
 
-async def run_claude(name, prompt, members, session_id, cwd, progress, thread="", channel="", plan=False):
-    """Run one headless Claude Code turn, streaming partial text to progress(). Returns (text, session_id)."""
+async def run_claude(name, prompt, members, session_id, cwd, progress, thread="", channel="", plan=False, fork=False, tools=None):
+    """Run one headless Claude Code turn, streaming partial text to progress(). Returns (text, session_id).
+
+    fork: resume a copy of the session, so the original one is left as it was.
+    tools: the only tools of this run instead of the agent's, with no approval host (no token) and no MCP server:
+    what is not on the list is refused without asking.
+    """
     cmd = [store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
     cmd += ["--append-system-prompt", system_prompt(name, members), "--add-dir", str(INBOX)]
     agent = AGENTS[base(name)]
-    if agent.get("tools"):
+    if tools:
+        cmd += ["--tools", tools, "--allowedTools", tools, "--strict-mcp-config"]
+    elif agent.get("tools"):
         cmd += ["--allowedTools", agent["tools"]]
     chosen = STATE["overrides"].get(thread, {})
     if chosen.get("model") or agent.get("model"):
@@ -206,21 +215,23 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     if MAX_TURNS:
         cmd += ["--max-turns", str(MAX_TURNS)]
     if session_id:
-        cmd += ["--resume", session_id]
+        cmd += ["--resume", session_id] + (["--fork-session"] if fork else [])
     # A permission host is what makes AskUserQuestion and ExitPlanMode available with -p.
     run = f"{thread}|{name}|{time.monotonic_ns()}"
     context = {"channel": channel, "thread": thread, "agent": name, "run": run, "cwd": str(cwd)}
-    token = approvals.register(context)
-    env = {"PERM_PORT": str(approvals.PORT), "PERM_TOKEN_FILE": str(approvals.token_path(token)), "PERM_CONTEXT": json.dumps(context, ensure_ascii=False)}
-    server = {"command": sys.executable, "args": [str(PKG / "permission_server.py")], "env": env}
-    cmd += ["--mcp-config", json.dumps({"mcpServers": {"perm": server}}, ensure_ascii=False)]
-    cmd += ["--permission-prompt-tool", "mcp__perm__approve"]
+    token = None if tools else approvals.register(context)
+    if token:
+        env = {"PERM_PORT": str(approvals.PORT), "PERM_TOKEN_FILE": str(approvals.token_path(token)), "PERM_CONTEXT": json.dumps(context, ensure_ascii=False)}
+        server = {"command": sys.executable, "args": [str(PKG / "permission_server.py")], "env": env}
+        cmd += ["--mcp-config", json.dumps({"mcpServers": {"perm": server}}, ensure_ascii=False)]
+        cmd += ["--permission-prompt-tool", "mcp__perm__approve"]
     if plan:
         cmd += ["--permission-mode", "plan"]
     try:
         proc = await runner.start(cmd, cwd)
     except BaseException:
-        approvals.release(token)
+        if token:
+            approvals.release(token)
         raise
     RUNNING.setdefault(thread, set()).add(proc)
     if thread in STOPPED:  # stopped while this process was being created: it was not on the list to kill
@@ -231,7 +242,8 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     finally:
         RUNNING[thread].discard(proc)
         approvals.APPROVED.discard(run)
-        approvals.release(token)
+        if token:
+            approvals.release(token)
     if result is None and thread in STOPPED:
         return t("(중단됨)"), session_id
     if result is None:
@@ -462,6 +474,41 @@ async def cmd_compact(client, channel, thread, args):
     return t("{name} 세션을 압축함.", name=name) if reply == EMPTY else t("{name} 세션 압축 결과: {reply}", name=name, reply=reply)
 
 
+BTW_TOOLS = "Read,Grep,Glob"  # a side question may look at files, never change them or run anything
+BTW_EN = "(A side question, apart from the running work: answer only this, briefly. Write no HANDOFF, ASK or UPLOAD lines.)\n"
+BTW_KO = "(곁가지 질문. 진행 중인 작업과 별개로 이 질문에만 짧게 답할 것. HANDOFF, ASK, UPLOAD 줄은 쓰지 말 것.)\n"
+
+
+async def cmd_btw(channel, thread, text):
+    """/btw [@name] question: a side question, answered from a copy of that agent's session (the lead's when no name is given).
+
+    The running work goes on, and neither the question nor the answer enters the transcript: the others never read it,
+    and the answer's HANDOFF, ASK and UPLOAD lines are dropped. An agent with no session yet reads the thread's talk.
+    The run may only read (BTW_TOOLS) and asks no approval.
+    """
+    members = members_of(channel)
+    rest = text[len("/btw") :].strip()
+    target = TARGET_RE.match(rest)
+    name = target.group(1) if target and base(target.group(1)) in members else None
+    question = rest[target.end() :].strip() if name else rest
+    name = name or (store.LEAD if store.LEAD in members else members[0])
+    if not question:
+        return t("`/btw 질문` 또는 `/btw @이름 질문`으로 쓸 것.")
+    session = STATE["sessions"].get(f"{thread}|{name}")
+    talk = "" if session else "\n\n".join(f"[{speaker}] {said}" for speaker, said in STATE["threads"].get(thread, []))
+    intro = t("(지금까지의 스레드 대화)")
+    prompt = (f"{intro}\n{talk}\n\n" if talk else "") + (BTW_EN if store.LANG == "en" else BTW_KO) + question
+
+    async def quiet(text, tool):
+        pass
+
+    if not busy(thread):  # a /stop of earlier work would kill this run as it starts
+        STOPPED.discard(thread)
+    reply, _ = await run_claude(name, prompt, members, session, work_dir(channel, name), quiet, thread, channel, fork=bool(session), tools=BTW_TOOLS)
+    answer = HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
+    return f"`/btw` {question}\n\n*{name}*: {answer}"  # not in _..._: the web takes that for a working note
+
+
 def parse_skill(text, members):
     """'/name @a @b args' -> ('/name args', [a, b]).
 
@@ -497,6 +544,8 @@ async def command(client, channel, thread, text, in_thread=True):
         reply = t("중단함. 실행 중이던 작업 {n}개를 끝냄.", n=stop_thread(thread))
     elif cmd in ("/model", "/effort"):
         reply = cmd_option(thread, cmd[1:], args)
+    elif cmd == "/btw":
+        reply = await cmd_btw(channel, thread, text)
     elif cmd == "/usage":
         reply = await cmd_usage()
     elif cmd == "/clear":
