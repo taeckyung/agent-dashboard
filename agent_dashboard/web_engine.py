@@ -70,6 +70,7 @@ NAMING: set[asyncio.Task] = set()  # title calls of new sessions; kept apart fro
 TURN = contextvars.ContextVar("turn", default=None)  # (topic, thread, agent) of the turn this task runs
 COMMAND = contextvars.ContextVar("command", default=False)  # this task runs a "/" command of the workplace: its answers are notes, not transcript
 NOTES: dict[str, list] = {}  # thread -> (time, text, entries before it) of the last answers to commands; shown, never fed to the agents
+BTW: dict[str, list] = {}  # thread -> its open side questions (/btw), shown in a panel of their own: {"time", "agent", "question", "answer"}, answer None while it is made. Memory only, never transcript
 NOTES_KEPT = 5
 STARTED: dict[tuple, str] = {}  # (thread, agent) -> session id its running turn announced
 HALTED: dict[str, dict] = {}  # thread -> {agent: text it had written} for the turns an interruption is stopping
@@ -463,6 +464,8 @@ async def submit(thread, topic, text, files=(), answers=None, attached=()):
 
     attached: paths of files the user attached before, already saved: an edited message keeps its files.
     """
+    if text.split(maxsplit=1)[:1] == ["/btw"] and not files:  # a side question: the panel opens now, beside the work and its queue
+        return ask_btw(thread, topic, text.strip())
     if thread not in G["threads"]:
         G["threads"][thread] = topic
         save_state()
@@ -679,7 +682,7 @@ def view(thread):
     sessions = [key.split("|", 1)[1] for key in list(STATE["sessions"]) if key.startswith(f"{thread}|")]
     return {
         "live": dict(LIVE.get(thread, {})), "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])), "answering": list(ANSWERING.get(thread, [])), "cards": cards,
-        "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
+        "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
     }
 
 
@@ -711,6 +714,30 @@ def close(thread, key):
     if KEY_RE.fullmatch(key) and key not in G["closed"].setdefault(thread, []):
         G["closed"][thread].append(key)
         save_state()
+
+
+def ask_btw(thread, topic, text):
+    """Open the side panel with the question at once; the answer fills it when it comes."""
+    name, question = core.btw_target(topic, text)
+    item = {"time": dt.datetime.now().strftime("%H:%M"), "agent": name, "question": question or text, "answer": None if question else core.btw_usage()}
+    BTW[thread] = [*BTW.get(thread, []), item]
+    if question:
+        task = asyncio.create_task(answer_btw(thread, topic, item))
+        TASKS.add(task)
+        task.add_done_callback(TASKS.discard)
+
+
+async def answer_btw(thread, topic, item):
+    try:
+        item["answer"] = await core.btw_reply(topic, thread, item["agent"], item["question"])
+    except Exception as exc:
+        traceback.print_exc()
+        item["answer"] = t("(봇 오류: {why})", why=repr(exc))
+
+
+async def close_btw(thread):
+    """The side panel's x: its questions go. An answer still on its way lands nowhere."""
+    BTW.pop(thread, None)
 
 
 async def dismiss(thread, key):

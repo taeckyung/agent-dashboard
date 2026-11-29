@@ -29,12 +29,18 @@
 |---|---|
 | Python | 3.12 이상 |
 | Claude Code CLI | `PATH`에 `claude`가 있고 로그인된 상태 |
-| OS | Linux에서 검증함. macOS와 Windows는 설치 스크립트와 CI 작업을 갖췄지만 v0.1은 아직 실제로 실행해 보지 않음 |
+| OS | Linux, macOS, Windows. CI가 세 OS 모두에서 테스트와 실제 설치를 실행함 (Ubuntu, macOS, Windows 러너). 일상적으로 써 본 것은 아직 Linux뿐 |
+| Windows | 공식 설치 프로그램의 `claude.exe`를 쓸 것. npm의 `claude.cmd`는 여러 줄짜리 인자를 깨뜨림. npm 설치를 써야 하면 `config.yaml`의 `claude_bin`을 명령 목록으로 지정 (예시는 `config.example.yaml`) |
 | 선택 | PDF 쪽을 이미지로 보려면 MuPDF(`mutool`). 없으면 PDF는 내려받기 링크로 표시 |
 
 ## 설치
 
-이 저장소를 clone한 뒤 그 폴더에서 설치 스크립트를 실행한다. Python 3.12 이상만 있으면 나머지는 스크립트가 준비한다.
+```bash
+git clone https://github.com/taeckyung/agent-dashboard.git
+sudo sh agent-dashboard/install.sh
+```
+
+Python 3.12 이상만 있으면 나머지는 설치 스크립트가 준비한다. 환경에 맞는 방식을 고른다.
 
 | 환경 | 명령 | 실행 계정 |
 |---|---|---|
@@ -60,6 +66,8 @@
 | `--host ADDR` | 열 주소, 여러 번 쓸 수 있음. 대시보드 비밀번호 필요 |
 | `--yes` | 묻지 않고 Claude Code 설치 |
 | `--no-login` | 마지막의 Claude Code 로그인과 비밀번호 설정 생략 |
+
+`/opt`나 그 위 폴더를 다른 계정이 쓸 수 있으면 설치 스크립트는 아무것도 바꾸지 않고 멈춘다. 다른 계정이 프로그램을 바꿔치기할 수 있기 때문이다.
 
 이후 에이전트는 그 계정으로, 그 계정의 홈 폴더 안에서 일한다. 내 파일은 바꾸지 못하고, 내 홈 폴더가 다른 계정에 열려 있을 때만 읽을 수 있다. 에이전트가 작업할 프로젝트는 그 계정이 접근할 수 있는 곳에 둔다. 이 방식을 권장하는 이유는 [SECURITY.md](SECURITY.md)에 있다.
 
@@ -110,6 +118,7 @@
 | `@모두 ...` 또는 `@이름` 여러 개 | 해당 에이전트들이 동시에 작업 |
 | `@연구원#1 ... @연구원#2 ...` | 같은 에이전트 두 명이 각자 따로 작업 |
 | `/plan 메시지` | 에이전트가 계획을 쓰고 승인 또는 거절을 기다림 |
+| `/btw 질문` | 곁가지 질문. 실행 중인 작업을 멈추거나 대기열에 넣지 않고 바로 답함. 답은 파일을 읽을 수만 있고 아무것도 바꾸지 못하며, 에이전트가 읽는 대화에는 들어가지 않음 |
 | `/stop` | 실행 중인 작업 중단 |
 | `/skill-이름 인자` | Claude Code skill 또는 slash command 실행 |
 | `/help` | `/model`, `/effort`, `/cwd`, `/compact`, `/clear`, `/usage`를 포함한 전체 명령 표시 |
@@ -146,7 +155,7 @@
 
 대부분의 설치는 설정 화면으로 충분하다. 나머지는 `config.yaml`에 적는다: 넘김 횟수 제한, 라우터와 요약 모델, 에이전트 턴당 비용 한도, 에이전트가 파일을 보여 줄 수 있는 추가 폴더, Cloudflare Access용 `public` 항목. [config.example.yaml](config.example.yaml)을 `~/.agent-dashboard/config.yaml`로 복사해 고친다. 모든 키에 기본값이 있다.
 
-같은 키는 웹 화면에서 저장한 값이 `config.yaml`보다 우선한다.
+같은 키는 웹 화면에서 저장한 값이 `config.yaml`보다 우선한다. `/settings`에서 칸을 비워 두면 `config.yaml` 값을 쓴다.
 
 </details>
 

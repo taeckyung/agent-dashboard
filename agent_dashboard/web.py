@@ -40,13 +40,15 @@ from .store import AGENTS, CFG, PKG, EFFORTS, LOG_DIR, MODELS, STATE
 
 PORT = int(CFG.get("board_port", 8787))
 MAX_BODY = 64 * 1024 * 1024  # bytes of one posted form, attachments included
-THREAD_PATH = re.compile(r"/t/([^/]+)/([^/]+)(/live|/flow|/say|/stop|/act|/set|/compact|/rename|/archive|/dismiss|/reopen|/star|/move|/branch|/edit|/file/\d+(?:/page/\d+)?)?")
+OPEN_BODY = 64 * 1024  # bytes of a form posted without a session: the login and the first setup
+CHUNK = 64 * 1024  # bytes read at a time from a body that is dropped
+THREAD_PATH = re.compile(r"/t/([^/]+)/([^/]+)(/live|/flow|/say|/stop|/act|/set|/compact|/rename|/archive|/dismiss|/reopen|/star|/move|/branch|/edit|/btw-close|/file/\d+(?:/page/\d+)?)?")
 TOPIC_PATH = re.compile(r"/c/([^/]+)(/delete|/rename|/shift)?")
 INLINE = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")  # shown in the browser; the rest is downloaded
 CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; manifest-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
 PDF_CSP = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; base-uri 'none'"  # a PDF is no page: sent as application/pdf with nosniff
 LIVE_WAIT, LIVE_STEP = 25, 0.3  # seconds a browser's question "anything new?" is held, and how often the answer is looked up
-POSTED = ("/say", "/stop", "/act", "/set", "/compact", "/rename", "/archive", "/dismiss", "/reopen", "/star", "/move", "/branch", "/edit")  # actions of a session that change something
+POSTED = ("/say", "/stop", "/act", "/set", "/compact", "/rename", "/archive", "/dismiss", "/reopen", "/star", "/move", "/branch", "/edit", "/btw-close")  # actions of a session that change something
 IMPORTED = {}  # 'last': what the last import from Slack did, for its page
 PUSH_PAGES = {  # path -> (code, data, content type): what the installed app and its notifications need
     "/manifest.webmanifest": lambda: (200, json.dumps(push.MANIFEST, ensure_ascii=False), "application/manifest+json; charset=utf-8"),
@@ -357,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
         view, kept = engine.view(tid), engine.G
         cards = [(ts, card["blocks"], card["note"]) for ts, card in view["cards"]]
         marks = [kept[key].get(tid) for key in ("closed", "dismissed", "targeted", "titles", "auto_titles")]
-        return repr((files, view["live"], view["summary"], view["queued"], cards, view["notes"], core.busy(tid), marks, view["files"]))
+        return repr((files, view["live"], view["summary"], view["queued"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"]))
 
     def live(self, found, have, hashes, opened, looked=False):
         """The changing parts of a session. Held until they differ from the version the browser has, or LIVE_WAIT passes.
@@ -374,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, "not found")
                 mark, view = now, engine.view(found["id"])
                 items = [(key, pages.part_hash(key, part), part) for key, part in pages.talk_items(found, view, opened)]
-                extra = {"dock": pages.dock(found), "working": pages.working(found, view), "status": pages.status_label(found), "title": pages.tab_title(found), "heading": found["title"], "need": found["status"] == board.WAITING}
+                extra = {"dock": pages.dock(found), "working": pages.working(found, view), "status": pages.status_label(found), "title": pages.tab_title(found), "heading": found["title"], "need": found["status"] == board.WAITING, "btw": pages.btw_items(view["btw"])}
                 version = pages.digest("".join(h for _, h, _ in items) + json.dumps(extra, ensure_ascii=False))
             if version != have or time.monotonic() >= end:
                 break
@@ -387,24 +389,42 @@ class Handler(BaseHTTPRequestHandler):
             data["html"] = "".join(part for _, _, part in items)
         self.send(200, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8")
 
-    def form(self):
-        """(fields, files) of a posted form, or None when the request does not come from one of this server's own pages."""
+    def discard(self, size):
+        """Read and drop a body in small pieces: never held in memory, and the client still gets the answer (closing on
+        unread data resets the connection). A body over MAX_BODY is not read at all: the connection is closed."""
+        if not 0 < size <= MAX_BODY:
+            self.close_connection = True
+            return
+        while size > 0:
+            chunk = self.rfile.read(min(size, CHUNK))
+            if not chunk:
+                break
+            size -= len(chunk)
+
+    def form(self, limit):
+        """(fields, files) of a posted form, or None when the request does not come from one of this server's own pages
+        or its body is over limit."""
         origin = urlsplit(self.headers.get("Origin") or "")
         size = int(self.headers.get("Content-Length") or 0)
-        if not self.ours() or origin.netloc != self.headers.get("Host") or not 0 <= size <= MAX_BODY:  # the stop button posts an empty form
-            if 0 < size <= MAX_BODY:  # read it anyway: closing on unread data resets the connection, and the client never sees the refusal
-                self.rfile.read(size)
+        if not self.ours() or origin.netloc != self.headers.get("Host") or not 0 <= size <= limit:  # the stop button posts an empty form
+            self.discard(size)
             return None
         return parse_form(self.headers.get("Content-Type") or "", self.rfile.read(size))
 
     def do_POST(self):
         if not (self.headers.get("Content-Length") or "0").isdigit():
             return self.send(400, "bad request")
-        posted = self.form()
+        path = urlsplit(self.path).path
+        signed = self.signed_in()
+        # Without a session only the login, the logout and the first setup take a body, and a small one: nothing larger is
+        # read into memory before the session is checked.
+        if not signed and not (path in ("/login", "/logout") or (path == "/setup" and not store.SETUP_DONE)):
+            self.discard(int(self.headers.get("Content-Length")))
+            return self.to_login(urlsplit(self.path))
+        posted = self.form(MAX_BODY if signed else OPEN_BODY)
         if posted is None:
             return self.send(403, "forbidden")
         fields, files = posted
-        path = urlsplit(self.path).path
         if path == "/login":
             return self.login(fields)
         if path == "/logout":
@@ -463,6 +483,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(303, "", location="/" if one("back") == "/" else found["url"])
         if found and action == "/reopen":
             on_loop(engine.reopen(found["id"], one("answers")))
+            return self.send(303, "", location=found["url"])
+        if found and found["web"] and action == "/btw-close":
+            on_loop(engine.close_btw(found["id"]))
             return self.send(303, "", location=found["url"])
         if not found or not found["web"] or action not in ("/say", "/stop", "/act", "/set", "/compact", "/branch", "/edit"):  # Slack's threads are read-only here
             return self.send(404, "not found")

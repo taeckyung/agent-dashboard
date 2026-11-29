@@ -4,6 +4,7 @@ Run: python tests/test_app_browser.py   (needs the playwright package and its ch
 """
 
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -99,6 +100,14 @@ def side_page(list_page=False):
     return html.replace('id="thread"', 'id="list"') if list_page else html
 
 
+def btw_page():
+    """A session's talk with the /btw side panel beside it when side questions are open, as pages.py makes them."""
+    talk = "".join(f'<div data-k="{i}" data-h="h{i}"><div class="msg"><div class="body">메시지 {i}</div></div></div>' for i in range(5))
+    main = f'<div class="main">{pages.head("# general", "세션 제목", "", "")}<div class="msgs" id="thread" data-open="">{talk}</div><div id="working"></div><div id="dock"></div>{pages.composer("/btw-page/say", "답하거나 이어서 지시")}</div>'
+    columns = [pages.side([], ["general"]), main] + ([pages.btw_pane("/btw-page", Handler.btw)] if Handler.btw else [])
+    return pages.page("t", "pane" if len(columns) == 3 else "main", columns)
+
+
 class Handler(BaseHTTPRequestHandler):
     """Answers the page's requests: the session, the form that adds a line, and a live channel that is never ready."""
     lines = []
@@ -107,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
     push_key = ""  # the server's push key; "" as on an address without push
     posted = []  # the paths the forms were sent to
     side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
+    btw, btw_v = [], ""  # the side questions of /btw-page and the version its live channel gives ("" for none)
 
     def log_message(self, *args):
         pass
@@ -151,6 +161,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, side_page(path == "/side-list").encode())
         if path == "/badge":  # a sidebar counting three sessions with replies not yet seen
             return self.answer(200, session(Handler.lines, '<div class="side" data-unread="3"></div>').encode())
+        if path == "/btw-page":
+            return self.answer(200, btw_page().encode())
+        if path == "/btw-page/live" and Handler.btw_v and f"v={Handler.btw_v}&" not in self.path:
+            data = {"v": Handler.btw_v, "items": [[str(i), f"h{i}", None] for i in range(5)], "dock": "", "working": "", "status": "", "need": False, "side": "", "title": "", "btw": pages.btw_items(Handler.btw)}
+            return self.answer(200, json.dumps(data).encode(), "application/json")
         if path == "/push/key":
             return self.answer(200, json.dumps({"key": Handler.push_key} if Handler.push_key else {}).encode(), "application/json")
         if path == "/sw.js":
@@ -162,8 +177,16 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(503 if path.endswith("/live") else 404)  # the live channel retries after a second
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         Handler.posted.append(self.path)
+        if self.path == "/btw-page/say":  # as web.engine.submit: the side question opens the panel at once, unanswered
+            question = re.search(rb"/btw ([^\r\n]*)", body)
+            if question:
+                Handler.btw.append({"time": "10:00", "agent": "기획자", "question": question.group(1).decode(), "answer": None})
+            return self.answer(303, Location="/btw-page")
+        if self.path == "/btw-page/btw-close":
+            Handler.btw = []
+            return self.answer(303, Location="/btw-page")
         if self.path == PATH + "/stop":
             return self.answer(303, Location=PATH)
         if self.path == "/phone-file/say":
@@ -755,6 +778,34 @@ def folds(browser, origin):
     ctx.close()
 
 
+def btw_panel(browser, origin):
+    """/btw opens a panel at the right at once; the answer fills it; × shuts it. On a phone it covers the screen."""
+    Handler.btw, Handler.btw_v = [], ""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.goto(origin + "/btw-page")
+    page.fill("textarea", "/btw 지금 뭐 해?")
+    page.click("button.send")
+    page.wait_for_selector("#btw", timeout=3000)
+    check("sending /btw opens the side panel at once, with the question and an answering mark", "지금 뭐 해?" in page.inner_text("#btw") and "답하는 중" in page.inner_text("#btw"))
+    check("the talk stays beside the panel and holds no side question", page.is_visible("#thread") and "지금 뭐 해?" not in page.inner_text("#thread"))
+    Handler.btw[-1]["answer"] = "테스트를 돌리는 중"
+    Handler.btw_v = "b1"
+    page.wait_for_function("document.getElementById('btwbody')?.innerText.includes('테스트를 돌리는 중')", timeout=5000)
+    check("the answer fills the panel in place when it comes", "답하는 중" not in page.inner_text("#btw"))
+    page.click("#btw .x")
+    page.wait_for_function("!document.getElementById('btw')", timeout=3000)
+    check("the close button shuts the panel; the talk remains", page.is_visible("#thread") and Handler.btw == [])
+    page.close()
+    Handler.btw, Handler.btw_v = [{"time": "10:00", "agent": "기획자", "question": "폰에서 묻기", "answer": None}], ""
+    ctx = browser.new_context(**PHONE)
+    page = ctx.new_page()
+    page.goto(origin + "/btw-page")
+    box = page.locator("#btw").bounding_box()
+    check("on a phone the side panel covers the screen", bool(box) and box["width"] >= 389 and box["height"] >= 800 and not page.is_visible("#thread"))
+    ctx.close()
+    Handler.btw = []
+
+
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -773,6 +824,7 @@ def main():
         drafts(browser, origin)
         folds(browser, origin)
         message_tools(browser, origin)
+        btw_panel(browser, origin)
         browser.close()
     stalled_view()
     server.shutdown()

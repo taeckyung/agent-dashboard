@@ -511,6 +511,24 @@ def talk(thread, view=None, opened=None):
     return "".join(f'<div data-k="{esc(key)}" data-h="{part_hash(key, part)}">{part}</div>' for key, part in talk_items(thread, view, opened))
 
 
+def btw_items(items):
+    """The side questions (/btw) of a session with their answers, oldest first. "" when none are open."""
+    out = []
+    for item in items:
+        answer = f'<div class="md">{render_md(item["answer"])}</div>' if item["answer"] is not None else f'<p class="tm wait">{tr("답하는 중…")}</p>'
+        out.append(f'<div class="bq"><div class="bqq">{esc(item["question"])}</div><div class="l1"><span class="nm">{esc(shown(item["agent"]))}</span> <span class="tm">{esc(item["time"])}</span></div>{answer}</div>')
+    return "".join(out)
+
+
+def btw_pane(url, items):
+    """The panel of side questions beside the talk: the talk goes on at the left, x shuts the panel."""
+    return (
+        f'<div class="pane btw" id="btw">{GRIP()}<div class="ph"><b>/btw</b><span class="tm">{tr("곁가지 질문 · 대화에 남지 않음")}</span>'
+        f'<form class="xf" method="post" action="{esc(url)}/btw-close"><button class="x" title="{tr("닫기")}">×</button></form></div>'
+        f'<div class="pb" id="btwbody">{btw_items(items)}</div></div>'
+    )
+
+
 def pane(thread, index, close, extra=""):
     """The panel beside the talk: one message in full, with the steps that led to it."""
     entry = thread["entries"][index]
@@ -645,4 +663,6 @@ def render_session(thread, threads, topics, view=None, tab="talk", models=(), ef
         columns.append(file_pane(thread, shown, text, url))
     elif opened is not None:
         columns.append(pane(thread, opened, url + ("?tab=flow" if tab == "flow" else "")))
+    elif view.get("btw") and tab == "talk":
+        columns.append(btw_pane(url, view["btw"]))
     return page(tab_title(thread), "pane" if len(columns) == 3 else "main", columns)

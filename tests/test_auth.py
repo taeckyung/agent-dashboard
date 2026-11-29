@@ -126,6 +126,25 @@ print(results.count("wrong"), results.count("blocked"), auth.attempt("10.0.0.9",
             except OSError as exc:
                 refused_big = type(exc).__name__
             check("a refused post with a large body still gets its 403, not a broken connection", refused_big == 403)
+            import psutil
+
+            def post_raw(path, size, origin=True):
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                    headers = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/x-www-form-urlencoded"}
+                    if origin:
+                        headers["Origin"] = f"http://127.0.0.1:{port}"
+                    c.request("POST", path, body=b"x" * size, headers=headers)
+                    return c.getresponse().status
+                except OSError as exc:
+                    return type(exc).__name__
+
+            server_process = psutil.Process(server.proc.pid)
+            before = server_process.memory_info().rss
+            answer = post_raw("/topic", 60_000_000)  # Origin set as a script can: no session
+            grown = (server_process.memory_info().rss - before) / 1e6
+            check(f"Z1: a 60 MB post without a session is refused without being held in memory (grew {grown:.0f} MB)", answer == 401 and grown < 20)
+            check("Z1: a login form larger than 64 KB is refused", post_raw("/login", 200_000) in (400, 403, 413))
             check("a login posted from another site is refused", request(port, "POST", "/login", {"password": "correct horse battery"}, origin=False)[0] == 403)
             code, headers, page = request(port, "POST", "/login", {"password": "wrong", "next": "/"})
             check("a wrong password is refused without a cookie", code == 401 and "Set-Cookie" not in headers and 'type="password"' in page)

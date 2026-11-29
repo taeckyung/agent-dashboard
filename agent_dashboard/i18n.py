@@ -375,6 +375,8 @@ EN = {
     "(지금까지의 스레드 대화)": "(The talk of this session so far)",
     "복사": "Copy",
     "답 전달 대기 중:": "Answer waiting to be passed on:",
+    "답하는 중…": "Answering…",
+    "곁가지 질문 · 대화에 남지 않음": "Side question · not kept in the talk",
     "코드 복사": "Copy the code",
     "[가림]": "[hidden]",
     "마지막 에이전트는 지울 수 없음.": "The last agent cannot be deleted.",

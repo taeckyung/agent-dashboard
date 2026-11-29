@@ -16,14 +16,16 @@ Treat access to the dashboard as shell access to that user account, and give eac
 |---|---|
 | Creates the account `agent-dashboard` with no password | Nobody can log in as it with a password |
 | Refuses an existing account that can become root: one in the `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `libvirt` or `disk` group, one with its own sudoers entry, or one with uid 0 | The agents cannot use `sudo` or another route to root that the installer knows of |
-| Installs the program in `/opt/agent-dashboard`, owned by root | The agents can run the dashboard but cannot change its code. The installer refuses an `/opt/agent-dashboard` that another account owns or can write |
+| Installs the program in `/opt/agent-dashboard`, owned by root | The agents can run the dashboard but cannot change its code. The installer refuses to go on if `/opt/agent-dashboard`, or any folder above it, is owned or writable by another account |
 | Runs the service and every `claude` process as that account | The agents cannot read or change your own home folder, unless its permissions let other accounts in |
 | Sets `NoNewPrivileges=yes`, `PrivateTmp=yes` and `ProtectSystem=full` in the systemd unit (Linux) | A process the agents start cannot gain privileges through setuid programs, and `/usr`, `/boot` and `/etc` are read-only to it |
 | Creates the data folder with mode 0700 | Other accounts cannot read the logs and keys |
 
 `agent-dashboard serve` refuses to start as root, because the agents would then run every command as root.
 
-The installer copies the source to `/opt/agent-dashboard/src`, owned by root, and installs from that copy. `sudo agent-dashboard update` and `uninstall` use only that copy and the program built from it, so root never runs code from a folder another account can write.
+The installer copies the source to `/opt/agent-dashboard/src`, owned by root, and installs from that copy. `sudo agent-dashboard update` and `uninstall` use only that copy and the program built from it, so root never runs dashboard code from a folder another account can write. `update` also refuses a source folder that contains symbolic links.
+
+Python itself is the one already on the system. On Linux that is root's. On macOS with Homebrew it belongs to the admin account that installed Homebrew, which can already use `sudo`.
 
 Right after the installation no dashboard password exists yet, and every account on the machine can open the dashboard. The installer asks for a password as its last step. Set it then.
 
@@ -62,10 +64,10 @@ The built-in listeners speak plain HTTP. If you open the dashboard to a LAN with
 - Logging out removes the cookie from that browser only. The server keeps no list of sessions, so a copied cookie stays valid until it expires. To end every session at once, change the password.
 - A password set on the setup page protects the pages immediately, but the server starts listening on addresses beyond `127.0.0.1` only after a restart.
 - On Windows the plan check treats any `/option` as an absolute path and refuses it (`dir /b`, for example). This errs on the strict side.
-- The dedicated-account install has been checked only with tests that fake `useradd`, `systemctl`, `dscl` and `launchctl`. It has not been run as root on a real machine yet. Try it on a spare machine or VM first.
-- `install.ps1` has never been run.
+- The server sets no time limit on a connection, so a client that sends its request very slowly holds one thread for as long as it likes. Cloudflare Tunnel shields the server from this. A server opened directly with `--host` is exposed to it.
 - The dedicated-account install does not cover Windows.
-- v0.1 has been run on Linux only. CI jobs for macOS and Windows exist but have not run yet. Expect rough edges there, and report what you find.
+- CI installs the dashboard for real on Ubuntu, macOS and Windows runners (as root on the first two), but without Claude Code: it skips the step that installs Claude Code and the login. Agent turns are covered only by unit tests that use a fake `claude`. A full run with a real Claude Code has been done on Linux only. Report what you find on the other two.
+- The `cloudflared` steps in `docs/remote-access.md` have not been run against this version. Check them against Cloudflare's own documentation.
 
 ## What is stored on disk
 

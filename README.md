@@ -29,12 +29,18 @@ You write a message. The lead agent (the planner, by default) reads it first, pr
 |---|---|
 | Python | 3.12 or newer |
 | Claude Code CLI | `claude` on `PATH`, already logged in |
-| OS | Linux is tested. macOS and Windows have installers and CI jobs, but v0.1 has not been run on them yet |
+| OS | Linux, macOS, Windows. CI runs the tests and a real installation on all three (Ubuntu, macOS and Windows runners). Daily use so far has been on Linux only |
+| Windows | Use the `claude.exe` from the official installer. npm's `claude.cmd` breaks multi-line arguments; if you must use npm, set `claude_bin` to a command list in `config.yaml` (example in `config.example.yaml`) |
 | Optional | MuPDF (`mutool`) to show PDF pages as images. Without it PDFs get a download link |
 
 ## Install
 
-Clone this repository and run the installer from its folder. It needs Python 3.12 or newer and sets up everything else.
+```bash
+git clone https://github.com/taeckyung/agent-dashboard.git
+sudo sh agent-dashboard/install.sh
+```
+
+The installer needs Python 3.12 or newer and sets up everything else. Pick the variant for your machine:
 
 | Where | Command | Runs as |
 |---|---|---|
@@ -60,6 +66,8 @@ After any of them the `agent-dashboard` command is on your `PATH` and the dashbo
 | `--host ADDR` | Address to listen on, repeatable. Needs a dashboard password |
 | `--yes` | Install Claude Code without asking |
 | `--no-login` | Skip the Claude Code login and the password prompt at the end |
+
+The installer stops before changing anything if `/opt` or a folder above it is writable by other accounts, because they could then replace the program.
 
 The agents then work as that account, inside its home folder. They cannot change your own files, and can read them only if your home folder is open to other accounts. Put the projects they should work on where that account can reach them. Why this is the recommended way is explained in [SECURITY.md](SECURITY.md).
 
@@ -110,6 +118,7 @@ A topic groups sessions that share agents and a work folder. A session is one co
 | `@all ...` or several `@name`s | Those agents work at the same time |
 | `@researcher#1 ... @researcher#2 ...` | Two copies of one agent, each working separately |
 | `/plan message` | The agent writes a plan and waits for your approve or reject |
+| `/btw question` | A side question, answered at once without stopping or queueing behind the running work. The answer can read files but cannot change anything, and it stays out of the conversation the agents read |
 | `/stop` | Stops the running work |
 | `/skill-name args` | Runs a Claude Code skill or slash command |
 | `/help` | Lists every command, including `/model`, `/effort`, `/cwd`, `/compact`, `/clear`, `/usage` |
@@ -146,7 +155,7 @@ Everything lives in `~/.agent-dashboard`. With the dedicated account that is `/h
 
 The setup page covers what most installs need. `config.yaml` holds the rest: handoff limits, the router and summary models, spending caps per agent turn, extra folders the agents may show files from, and the `public` block for Cloudflare Access. Copy [config.example.yaml](config.example.yaml) to `~/.agent-dashboard/config.yaml` and edit it. Every key has a default.
 
-Values saved from the web pages win over the same keys in `config.yaml`.
+Values saved from the web pages win over the same keys in `config.yaml`. A field left empty on `/settings` falls back to the `config.yaml` value.
 
 </details>
 

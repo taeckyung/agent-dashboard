@@ -141,6 +141,9 @@
       const node = document.getElementById(id);
       if (node && node.innerHTML !== data[id]) node.innerHTML = data[id];
     }
+    const btw = document.getElementById("btwbody");  // the /btw panel: the answer fills it in place
+    if (typeof data.btw === "string" && !btw !== !data.btw && !$(".pane:not(.btw)")) { go(location.href, false); return; }  // opened or shut elsewhere: draw the page again
+    if (btw && typeof data.btw === "string" && btw.innerHTML !== data.btw) { btw.innerHTML = data.btw; btw.scrollTop = btw.scrollHeight; }
     if (bottom) box.scrollTop = box.scrollHeight;
     if (data.title) document.title = data.title;
     const heading = $(".head h1");

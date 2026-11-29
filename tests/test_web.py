@@ -130,6 +130,8 @@ if "SUMFLOOD" in prompt.split("[사용자]")[-1]:  # many steps while the summar
 if "SUMSHORT" in prompt.split("[사용자]")[-1]:  # one step, then long enough for one summary
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "v1", "name": "Read", "input": {"file_path": "/x/복제본.md"}}]}})
     time.sleep(2.5)
+if "BTWWAIT" in prompt:  # a side question that takes a moment: the panel shows it as being answered
+    time.sleep(2)
 if "SLOW" in prompt:
     time.sleep(1.2)
     emit({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}}})
@@ -1145,12 +1147,23 @@ async def commands():
     sid, said = store.STATE["sessions"][f"{thread}|기획자"], len(store.STATE["threads"][thread])
     await post(url + "/say", {"text": "/btw 지금 뭐 하는 중?"})
     await until(idle)
-    last, notes = calls()[-1], engine.view(thread)["notes"]
+    last, side = calls()[-1], engine.view(thread)
     check("'/btw' asks the lead from a fork of its session", last["role"] == "기획자" and last["args"][last["args"].index("--resume") + 1] == sid and "--fork-session" in last["args"] and "지금 뭐 하는 중?" in last["prompt"])
-    check("'/btw' shows the question and the answer as a note, outside the transcript and the log", "지금 뭐 하는 중?" in notes[-1][1] and "기획자" in notes[-1][1] and len(store.STATE["threads"][thread]) == said and "/btw" not in "".join(e["text"] for e in by()[thread]["entries"]))
+    check("'/btw' answers in the side panel: not as a note, not in the transcript or the log", [(i["agent"], i["question"]) for i in side["btw"]] == [("기획자", "지금 뭐 하는 중?")] and "turn" in (side["btw"][0]["answer"] or "")
+          and not any("지금 뭐 하는 중?" in n[1] for n in side["notes"]) and len(store.STATE["threads"][thread]) == said and "/btw" not in "".join(e["text"] for e in by()[thread]["entries"]))
     check("'/btw' leaves the lead's session id as it was", store.STATE["sessions"][f"{thread}|기획자"] == sid)
     tools = lambda name: last["args"][last["args"].index(name) + 1] if name in last["args"] else None
     check("'/btw' may only read: Read, Grep and Glob, and asks no approval", tools("--tools") == "Read,Grep,Glob" and tools("--allowedTools") == "Read,Grep,Glob" and "--permission-prompt-tool" not in last["args"] and "--strict-mcp-config" in last["args"])
+    code, _, _ = await post(url + "/say", {"text": "/btw BTWWAIT 두 번째 질문"})
+    page, data = (await get(url))[1], json.loads((await get(url + "/live"))[1])
+    check("right after '/btw' is sent the page has the side panel with the question, marked as being answered", code == 303 and 'id="btw"' in page and "두 번째 질문" in page and "답하는 중" in page and "답하는 중" in data["btw"])
+    check("the side question is not drawn in the talk", "두 번째 질문" not in web.pages.talk(by()[thread], engine.view(thread)))
+    await until(idle)
+    page = (await get(url))[1]
+    check("the answer fills the panel; a second /btw stacks under the first", page.count('class="bq"') == 2 and "답하는 중" not in page and page.index("지금 뭐 하는 중?") < page.index("두 번째 질문"))
+    code, _, _ = await post(url + "/btw-close", {})
+    page = (await get(url))[1]
+    check("the close button shuts the panel and forgets its questions", code == 303 and 'id="btw"' not in page and engine.view(thread)["btw"] == [] and json.loads((await get(url + "/live"))[1])["btw"] == "")
     n = len(calls())
     await post(url + "/say", {"text": "/home/alice/x.txt 파일을 봐 줘"})
     await until(idle)

@@ -479,21 +479,27 @@ BTW_EN = "(A side question, apart from the running work: answer only this, brief
 BTW_KO = "(곁가지 질문. 진행 중인 작업과 별개로 이 질문에만 짧게 답할 것. HANDOFF, ASK, UPLOAD 줄은 쓰지 말 것.)\n"
 
 
-async def cmd_btw(channel, thread, text):
-    """/btw [@name] question: a side question, answered from a copy of that agent's session (the lead's when no name is given).
+def btw_usage():
+    return t("`/btw 질문` 또는 `/btw @이름 질문`으로 쓸 것.")
 
-    The running work goes on, and neither the question nor the answer enters the transcript: the others never read it,
-    and the answer's HANDOFF, ASK and UPLOAD lines are dropped. An agent with no session yet reads the thread's talk.
-    The run may only read (BTW_TOOLS) and asks no approval.
-    """
+
+def btw_target(channel, text):
+    """(agent, question) of '/btw [@name] question': the lead when no name is given. The question is "" when there is none."""
     members = members_of(channel)
     rest = text[len("/btw") :].strip()
     target = TARGET_RE.match(rest)
     name = target.group(1) if target and base(target.group(1)) in members else None
     question = rest[target.end() :].strip() if name else rest
-    name = name or (store.LEAD if store.LEAD in members else members[0])
-    if not question:
-        return t("`/btw 질문` 또는 `/btw @이름 질문`으로 쓸 것.")
+    return name or (store.LEAD if store.LEAD in members else members[0]), question
+
+
+async def btw_reply(channel, thread, name, question):
+    """One agent's answer to a side question, from a copy of its session; with no session yet, from the thread's talk.
+
+    The running work goes on, and neither the question nor the answer enters the transcript: the others never read it,
+    and the answer's HANDOFF, ASK and UPLOAD lines are dropped. The run may only read (BTW_TOOLS) and asks no approval.
+    """
+    members = members_of(channel)
     session = STATE["sessions"].get(f"{thread}|{name}")
     talk = "" if session else "\n\n".join(f"[{speaker}] {said}" for speaker, said in STATE["threads"].get(thread, []))
     intro = t("(지금까지의 스레드 대화)")
@@ -505,7 +511,15 @@ async def cmd_btw(channel, thread, text):
     if not busy(thread):  # a /stop of earlier work would kill this run as it starts
         STOPPED.discard(thread)
     reply, _ = await run_claude(name, prompt, members, session, work_dir(channel, name), quiet, thread, channel, fork=bool(session), tools=BTW_TOOLS)
-    answer = HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
+    return HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
+
+
+async def cmd_btw(channel, thread, text):
+    """/btw [@name] question as a text command (Slack): btw_target and btw_reply. The web shows it in a panel of its own."""
+    name, question = btw_target(channel, text)
+    if not question:
+        return btw_usage()
+    answer = await btw_reply(channel, thread, name, question)
     return f"`/btw` {question}\n\n*{name}*: {answer}"  # not in _..._: the web takes that for a working note
 
 
