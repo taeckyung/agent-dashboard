@@ -92,7 +92,7 @@ async def call(system, prompt, schema=None):
 
     schema: the answer is the object it describes (no preamble around it), or None when the model gave none.
     """
-    cmd = [store.CLAUDE, "-p", "--output-format", "json", "--model", SUMMARY_MODEL, "--system-prompt", system, *FLAGS]
+    cmd = [*store.claude_cmd(), "-p", "--output-format", "json", "--model", SUMMARY_MODEL, "--system-prompt", system, *FLAGS]
     if schema:
         cmd += ["--json-schema", json.dumps(schema)]
     cwd = WORK_DIR / "summary"

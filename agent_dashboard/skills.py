@@ -79,7 +79,7 @@ async def refresh():
     cwd = Path(store.DEFAULT_CWD or WORK_DIR)
     cwd.mkdir(parents=True, exist_ok=True)
     try:
-        out = await runner.call([store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose"], cwd, b"/usage", 60)
+        out = await runner.call([*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose"], cwd, b"/usage", 60)
     except Exception as exc:
         print(f"command list not read: {exc!r}", flush=True)
         return

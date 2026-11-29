@@ -6,6 +6,8 @@
 #   - U0000000000
 
 # claude_bin: claude                  # default: the claude found on PATH
+# claude_bin: [node, "C:/Users/me/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/cli.js"]
+#                                     # a command list; on Windows use it (or claude.exe) instead of npm's claude.cmd, which breaks multi-line arguments
 # log_dir: ~/.agent-dashboard/logs
 # work_dir: ~/.agent-dashboard/work
 # default_cwd: ~/projects             # work folder for topics without their own (default: one folder per role under work_dir)

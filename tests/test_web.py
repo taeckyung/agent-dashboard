@@ -193,9 +193,8 @@ emit({"type": "result", "result": text, "session_id": sid, "is_error": False})
 """
 )
 fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-if os.name == "nt":  # no shebangs on Windows: a .cmd wrapper runs the fake with this python, as npm's claude.cmd does
-    (ROOT / "claude.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\r\n')
-    fake = ROOT / "claude.cmd"
+# Windows runs no shebang script, and a .cmd shim breaks arguments with line breaks (the system prompt): python runs it.
+CLAUDE_BIN = [sys.executable, str(fake)] if os.name == "nt" or os.environ.get("TEST_CLAUDE_AS_LIST") else str(fake)  # the switch: try the Windows way anywhere
 os.environ["FAKE_DIR"] = str(ROOT)
 
 # A stand-in for Cloudflare: a signing key of our own, and the page its public half is read from.
@@ -338,7 +337,7 @@ threading.Thread(target=CERTS.serve_forever, daemon=True).start()
 (ROOT / "yaml.py").write_text("import json\nsafe_load = json.loads\n")  # stand-in for PyYAML
 agents = {n: {"emoji": ":x:", "tools": "Read"} for n in NAMES[:3]} | {"정리": {"emoji": ":x:", "tools": "Read", "final": True}}
 config = {"allowed_users": ["UME"], "language": "ko", "lead": "기획자", "log_dir": str(ROOT / "logs"), "work_dir": str(ROOT / "work"), "default_cwd": str(ROOT / "work" / "default"),
-          "stream_interval_sec": 3, "summary_agents": ["연구원"], "summary_interval_sec": 1, "max_rounds": 2, "claude_bin": str(fake), "agents": agents, "skills_dir": str(ROOT / "skills"), "claude_projects": str(ROOT / "projects"),
+          "stream_interval_sec": 3, "summary_agents": ["연구원"], "summary_interval_sec": 1, "max_rounds": 2, "claude_bin": CLAUDE_BIN, "agents": agents, "skills_dir": str(ROOT / "skills"), "claude_projects": str(ROOT / "projects"),
           "public": {"host": "agents.example.com", "team": "myteam", "aud": "AUD-1", "emails": ["Me@Example.com"], "certs_url": "http://127.0.0.1:%d/certs" % CERTS.server_port}}
 (ROOT / "skills" / "review").mkdir(parents=True)
 (ROOT / "skills" / "review" / "SKILL.md").write_text("---\nname: review\ndescription: 코드를 검토함 <b>\n---\n\n본문", encoding="utf-8")

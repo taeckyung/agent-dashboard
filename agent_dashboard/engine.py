@@ -156,7 +156,7 @@ def usage_line(limits):
 
 async def cmd_usage():
     """Ask Claude Code for the plan usage right now. It answers '/usage' itself: no model call, no cost."""
-    cmd = [store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose"]
+    cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose"]
     try:
         out = await runner.call(cmd, WORK_DIR, b"/usage", USAGE_TIMEOUT, errors=True)
     except Exception as exc:
@@ -198,7 +198,7 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     tools: the only tools of this run instead of the agent's, with no approval host (no token) and no MCP server:
     what is not on the list is refused without asking.
     """
-    cmd = [store.CLAUDE, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+    cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
     cmd += ["--append-system-prompt", system_prompt(name, members), "--add-dir", str(INBOX)]
     agent = AGENTS[base(name)]
     if tools:
@@ -584,7 +584,7 @@ async def route(thread, text, members):
     )
     items = {"type": "string", "enum": members}
     schema = {"type": "object", "properties": {"agents": {"type": "array", "items": items}}, "required": ["agents"]}
-    cmd = [store.CLAUDE, "-p", "--output-format", "json", "--json-schema", json.dumps(schema, ensure_ascii=False)]
+    cmd = [*store.claude_cmd(), "-p", "--output-format", "json", "--json-schema", json.dumps(schema, ensure_ascii=False)]
     if ROUTER_MODEL:
         cmd += ["--model", ROUTER_MODEL]
     cwd = WORK_DIR / "router"

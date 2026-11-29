@@ -72,7 +72,8 @@ jobs:
       - name: System install, update, uninstall (Linux, macOS)
         if: runner.os != 'Windows'
         run: |
-          sh tests/ci/smoke_unix.sh > smoke.txt 2>&1; status=$?
+          status=0
+          sh tests/ci/smoke_unix.sh > smoke.txt 2>&1 || status=$?  # the step's shell is bash -e: a bare failure would end it here
           cat smoke.txt
           [ $status -eq 0 ] || python3 tests/ci/annotate.py install-smoke smoke.txt
           exit $status

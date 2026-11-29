@@ -12,17 +12,21 @@ VERSION_TIMEOUT, LOGIN_TIMEOUT = 15, 60  # seconds
 
 async def claude_status():
     """{"path", "version", "logged_in": True/False/None, "why"} of the claude the dashboard would run."""
-    path = store.CLAUDE if Path(store.CLAUDE).is_file() else shutil.which(store.CLAUDE)
+    command = store.claude_cmd()
+    if len(command) == 1:  # one path: found as a file or on PATH
+        found = command[0] if Path(command[0]).is_file() else shutil.which(command[0])
+        command = [found] if found else []
+    path = " ".join(command) or None
     status = {"path": path, "version": None, "logged_in": None, "why": ""}
     if not path:
         return status
     cwd = store.WORK_DIR / "setup"
     cwd.mkdir(parents=True, exist_ok=True)
     try:
-        out = await runner.call([path, "--version"], cwd, b"", VERSION_TIMEOUT, errors=True)
+        out = await runner.call([*command, "--version"], cwd, b"", VERSION_TIMEOUT, errors=True)
         status["version"] = out.decode(errors="replace").strip().split()[0] if out.strip() else "?"
         # '/usage' is answered by the CLI itself (no model call); without a login it says so.
-        out = await runner.call([path, "-p", "--output-format", "json"], cwd, b"/usage", LOGIN_TIMEOUT, errors=True)
+        out = await runner.call([*command, "-p", "--output-format", "json"], cwd, b"/usage", LOGIN_TIMEOUT, errors=True)
         text = out.decode(errors="replace").lower()
         status["logged_in"] = not ("/login" in text or "not logged in" in text or "invalid api key" in text)
     except (OSError, asyncio.TimeoutError) as exc:
@@ -67,7 +71,7 @@ def save(fields, first):
     one = lambda key: (fields.get(key) or [""])[0].strip()
     folder = one("cwd")
     store.apply(
-        claude_bin=str(Path(one("claude_bin")).expanduser()) if one("claude_bin") else "",
+        **({} if not one("claude_bin") and isinstance(store.CFG.get("claude_bin"), list) else {"claude_bin": str(Path(one("claude_bin")).expanduser()) if one("claude_bin") else ""}),  # an empty field keeps a list from config.yaml
         default_cwd=str(Path(folder).expanduser().resolve()) if folder else "",
         language=one("language"),
         setup_done=True,

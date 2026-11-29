@@ -86,6 +86,9 @@ def index(calls, start):
 
 
 def main():
+    if os.name == "nt":
+        print("SKIP the system install is for Linux and macOS (Windows installs for the user only, with install.ps1)")
+        sys.exit(0)
     tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-system-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     try:
         bin_dir, venv = setup(tmp)

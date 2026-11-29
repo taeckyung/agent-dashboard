@@ -18,6 +18,13 @@ if os.name != "nt":
     BASE.chmod(0o700)  # logs, state and keys: the owner's alone, also where home folders are open to others
 
 
+def claude_cmd():
+    """The command that starts Claude Code: the claude_bin path, or claude_bin as a list (e.g. [python, cli.js] on Windows,
+    where a .cmd shim would break arguments that hold line breaks), or the claude found on PATH."""
+    value = CFG.get("claude_bin")
+    return [str(part) for part in value] if isinstance(value, list) and value else [CLAUDE]
+
+
 def private_dir(name):
     """A folder under BASE for secrets, owner-only."""
     path = BASE / name
@@ -51,7 +58,7 @@ UPLOAD_DIRS = [Path(d).expanduser() for d in CFG.get("upload_dirs", [])]
 MAX_ROUNDS = int(CFG.get("max_rounds", 10))
 ROUTER = CFG.get("router", True)
 ROUTER_MODEL = CFG.get("router_model", "haiku")
-CLAUDE = CFG.get("claude_bin") or shutil.which("claude") or "claude"
+CLAUDE = (CFG.get("claude_bin") if isinstance(CFG.get("claude_bin"), str) else None) or shutil.which("claude") or "claude"
 STATE_FILE = BASE / "state.json"
 AGENTS_FILE = BASE / "agents.json"
 TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash"]
@@ -148,7 +155,7 @@ def apply(**changes):
     tmp.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(SETTINGS_FILE)
     CFG.update(saved)
-    CLAUDE = CFG.get("claude_bin") or shutil.which("claude") or "claude"
+    CLAUDE = (CFG.get("claude_bin") if isinstance(CFG.get("claude_bin"), str) else None) or shutil.which("claude") or "claude"
     DEFAULT_CWD = CFG.get("default_cwd") or None
     LANG = CFG.get("language") or "en"
     SETUP_DONE = bool(CFG.get("setup_done") or CONFIG_FILE.exists())

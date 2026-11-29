@@ -24,10 +24,11 @@ def claude_part(status):
         login = t("로그인되지 않음 (not logged in). 서버의 터미널에서 claude를 실행하고 /login 할 것.")
     else:
         login = t("로그인 상태를 확인하지 못함: {why}", why=status["why"] or "-") if status["path"] else ""
-    claude = store.CFG.get("claude_bin") or ""
+    listed = store.CFG.get("claude_bin") if isinstance(store.CFG.get("claude_bin"), list) else None
+    claude = "" if listed else store.CFG.get("claude_bin") or ""  # a list from config.yaml is shown, and kept when the field stays empty
     return (
         f'<h2>Claude Code</h2><p class="hint">{esc(found)}</p>{f"<p class=hint>{esc(login)}</p>" if login else ""}'
-        f'<label>{esc(t("실행 파일 경로 (비우면 PATH에서 찾음)"))} <input name="claude_bin" value="{esc(claude)}"></label>'
+        f'<label>{esc(t("실행 파일 경로 (비우면 PATH에서 찾음)"))} <input name="claude_bin" value="{esc(claude)}" placeholder="{esc(" ".join(map(str, listed)) if listed else "")}"></label>'
     )
 
 

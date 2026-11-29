@@ -164,9 +164,8 @@ emit({"type": "result", "result": text, "session_id": sid, "is_error": False, "t
 """
 )
 fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-if os.name == "nt":  # no shebangs on Windows: a .cmd wrapper runs the fake with this python, as npm's claude.cmd does
-    (ROOT / "claude.cmd").write_text(f'@"{sys.executable}" "{fake}" %*\r\n')
-    fake = ROOT / "claude.cmd"
+# Windows runs no shebang script, and a .cmd shim breaks arguments with line breaks (the system prompt): python runs it.
+CLAUDE_BIN = [sys.executable, str(fake)] if os.name == "nt" or os.environ.get("TEST_CLAUDE_AS_LIST") else str(fake)  # the switch: try the Windows way anywhere
 os.environ["FAKE_DIR"] = str(ROOT)
 os.environ["SHARE_DIR"] = str(ROOT / "share")
 
@@ -183,7 +182,7 @@ agent = lambda tools, **kw: {"emoji": ":x:", "tools": tools, **kw}
             "default_cwd": str(ROOT / "default"),
             "upload_dirs": [str(ROOT / "share")],
             "stream_interval_sec": 0,
-            "claude_bin": str(fake),
+            "claude_bin": CLAUDE_BIN,
             "agents": {
                 "연구원": agent("Read,WebSearch"),
                 "리뷰어": agent("Read"),

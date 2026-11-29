@@ -3,6 +3,7 @@
 Run: python3 tests/test_install.py
 """
 
+import json
 import os
 import shutil
 import socket
@@ -116,6 +117,21 @@ def main():
         speak = "from agent_dashboard import cli; cli.utf8_output(); print('공개 창구 거부: 한국어 로그')"
         done = subprocess.run([sys.executable, "-c", speak], cwd=tmp, env=legacy, capture_output=True)
         check("X1: with a cp1252 output the program still prints Korean (as UTF-8) instead of failing", done.returncode == 0 and "한국어 로그" in done.stdout.decode("utf-8", "replace"))
+
+        listed = tmp / "listed"
+        listed.mkdir()
+        (listed / "fake_claude.py").write_text("import sys\nprint('9.9.9 (Claude Code)' if '--version' in sys.argv else 'ok')\n")
+        (listed / "config.yaml").write_text(json.dumps({"claude_bin": [sys.executable, str(listed / "fake_claude.py")]}))
+        status = "import asyncio, json; from agent_dashboard import setup, store; print(json.dumps([store.claude_cmd(), asyncio.run(setup.claude_status())['version']]))"
+        done = subprocess.run([sys.executable, "-c", status], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(listed)}, capture_output=True, text=True)
+        got = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else None
+        check("claude_bin may be a command list (Windows: python and a script, no .cmd in between), and it is what runs", got == [[sys.executable, str(listed / "fake_claude.py")], "9.9.9"])
+        keep = ("from agent_dashboard import setup, setup_pages, store; "
+                "page = setup_pages.render({'path': 'x', 'version': '1', 'logged_in': True, 'why': ''}, False); "
+                "setup.save({'claude_bin': [''], 'cwd': [''], 'language': ['en']}, False); "
+                "print(store.claude_cmd()[-1].endswith('fake_claude.py'), 'fake_claude.py' in page)")
+        done = subprocess.run([sys.executable, "-c", keep], cwd=tmp, env={**env, "AGENT_DASHBOARD_HOME": str(listed)}, capture_output=True, text=True)
+        check("saving /settings with the claude field left empty keeps a claude_bin list from config.yaml, and the page shows it", done.stdout.split() == ["True", "True"])
 
         probe = "import sys, agent_dashboard.store as s; print(s.CLAUDE)"
         out = subprocess.run([sys.executable, "-c", probe], cwd=tmp, env=env, capture_output=True, text=True).stdout.strip()
