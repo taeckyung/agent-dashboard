@@ -255,9 +255,10 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
 .file button { border:0; background:none; color:var(--soft); font-size:15px; line-height:1; padding:2px 5px; }
 .replying { font-size:12.5px; color:var(--accent); margin-bottom:6px; }
 .replying a { color:var(--soft); margin-left:6px; text-decoration:underline; }
-.pane.btw .bq { padding:10px 0 12px; border-bottom:1px solid var(--line); }
-.pane.btw .bqq { font-weight:700; white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:6px; }
-.pane.btw .wait { font-style:italic; margin:6px 0 0; }
+.pane.btw .bq { padding:6px 0; border-bottom:1px solid var(--line); }
+.pane.btw .msg { padding-left:0; padding-right:0; }
+.pane.btw .bqq { white-space:pre-wrap; overflow-wrap:anywhere; }
+.pane.btw .wait { font-style:italic; margin:2px 0 0; }
 .main.drop::after { content:var(--drop-text, "+"); position:absolute; inset:8px; border:2px dashed var(--accent); border-radius:12px; background:rgba(237,242,250,.93); color:var(--accent); font-weight:700; font-size:16px; display:flex; align-items:center; justify-content:center; pointer-events:none; z-index:5; }
 
 /* the panel: one message in full */
@@ -358,7 +359,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .starbtn { min-width:44px; min-height:44px; }
   .tabs { margin-top:0; }
   .tab { padding:12px 0; }
-  .tabs .right, .drophint, .msg .raw span, .q .who { display:none; }
+  .tabs .right, .msg .raw span, .q .who { display:none; }
   .msg { padding:7px 14px; }
   .dock, .composer { margin-left:10px; margin-right:10px; }
   .composer { margin-bottom:calc(10px + env(safe-area-inset-bottom)); }

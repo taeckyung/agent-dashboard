@@ -458,6 +458,9 @@ async def say(thread, topic, text, answers=None, attached=()):
     except Exception as exc:
         traceback.print_exc()
         record(topic, thread, "봇", t("(봇 오류: {why})", why=repr(exc)), ERROR)
+        held = core.HELD.pop(thread, {})  # the chain they waited for never ended: else the next message, maybe hours later, would wake them
+        if held:
+            record(topic, thread, "봇", t("(보관한 넘김 취소: {names})", names=", ".join(held)), NOTICE)
 
 
 async def submit(thread, topic, text, files=(), answers=None, attached=()):

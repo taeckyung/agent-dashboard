@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
     def skills_page(self, edit="", notes=(), draft=None):
         found = skills.read(edit) if edit else None
         made = [(name, skills.read(name)[0]) for name in skills.made()]
-        page = pages.render_skills(self.threads(), engine.topics(), made, len(skills.catalog()), (edit, *found) if found else None, notes, draft)
+        page = pages.render_skills(self.threads(), engine.topics(), made, (edit, *found) if found else None, notes, draft)
         self.send(200, page)
 
     def post_skill(self, path, one):
@@ -376,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, "not found")
                 mark, view = now, engine.view(found["id"])
                 items = [(key, pages.part_hash(key, part), part) for key, part in pages.talk_items(found, view, opened)]
-                extra = {"dock": pages.dock(found), "working": pages.working(found, view), "status": pages.status_label(found), "title": pages.tab_title(found), "heading": found["title"], "need": found["status"] == board.WAITING, "btw": pages.btw_items(view["btw"])}
+                extra = {"dock": pages.dock(found), "working": pages.working(found, view), "status": pages.status_label(found), "title": pages.tab_title(found), "heading": found["title"], "need": found["status"] == board.WAITING, "btw": pages.btw_items(view["btw"]), "js": pages.JS_VERSION}
                 version = pages.digest("".join(h for _, h, _ in items) + json.dumps(extra, ensure_ascii=False))
             if version != have or time.monotonic() >= end:
                 break

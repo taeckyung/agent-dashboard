@@ -9,6 +9,7 @@ import functools
 import hashlib
 import html
 import re
+from pathlib import Path
 from urllib.parse import quote
 
 from . import artifacts
@@ -24,6 +25,7 @@ from .styles import CSS, THEMES
 
 MARKUP_RE = re.compile(r"(?<![\w*_])[*_]([^*_\n]+)[*_](?![\w*_])")  # Slack's *bold* and _italic_ in what approvals.py posts
 WEEKDAYS = "월화수목금토일"
+JS_VERSION = hashlib.sha256((Path(__file__).resolve().parent / "app.js").read_bytes()).hexdigest()[:12]  # a tab that runs another app.js loads itself again (app.js)
 GRIP = lambda: f'<div class="grip" title="{tr("끌어서 폭 조절, 더블클릭하면 기본 폭")}"></div>'  # the edge between the talk and the panel: app.js drags it
 LABELS = {}  # topic (log folder) -> shown name; web.py sets it before a page is drawn
 SLACK_IMPORT = False  # web.py sets it: the import page is offered only where a Slack bot's state exists
@@ -64,7 +66,7 @@ def page(title, kind, columns):
     return (
         f'<!doctype html><html lang="{html_lang()}" data-t="{esc(js_words())}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><meta name="theme-color" content="#2563eb">'
         f'<title>{esc(title)}</title><style>{CSS}</style></head><body class="page-{kind}" style="--drop-text:&quot;{esc(tr("여기에 놓아 첨부"))}&quot;"><div class="app{" panel" if len(columns) == 3 else ""}">{"".join(columns)}</div>'
-        '<script src="/app.js"></script></body></html>'
+        f'<script src="/app.js" data-v="{JS_VERSION}"></script></body></html>'
     )
 
 
@@ -233,7 +235,7 @@ def composer(action, placeholder, topic=None, answering=None):
         f'<button class="btn txt mic" type="button" hidden title="{tr("음성 입력: 다시 누르면 끝")}" aria-label="{tr("음성 입력")}">'
         '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
         '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/></svg></button>'
-        f'<label class="btn txt"><input type="checkbox" name="plan" value="1"> {tr("계획 먼저")}</label><span class="hint drophint">{tr("/ 명령과 스킬 · @ 지목 · 파일 끌어다 놓기")}</span>'
+        f'<label class="btn txt"><input type="checkbox" name="plan" value="1"> {tr("계획 먼저")}</label>'
         f'<span class="sp"></span><button class="btn cut" title="{tr("작업이 끝난 뒤 전달 (Ctrl+Enter)")}">{tr("끝난 뒤 전달")}</button>'
         + (f'<button class="send" name="interrupt" value="1" title="{tr("보내기: 작업 중이면 즉시 멈추고 이 지시를 진행 담당에게 전달 (Enter)")}">↑</button><button class="stop" formaction="{esc(action[:-4])}/stop" formnovalidate title="{tr("작업 중단")}">■</button>' if action.endswith("/say") else f'<button class="send" title="{tr("보내기 (Enter)")}">↑</button>')
         + '</div></form>'
@@ -301,7 +303,7 @@ def render_search(threads, topics, query, found):
 def render_topic(topic, threads, topics, members, archived=False):
     """A topic with no session open: its sessions, and the place to start one."""
     mine = [t for t in threads if t["channel"] == topic and t["archived"] == archived]
-    rows = "".join(session_row(t) for t in mine) or f'<p class="hint pad">{tr("세션 없음. 아래에 맡길 일을 쓰면 시작.")}</p>'
+    rows = "".join(session_row(t) for t in mine) or f'<p class="hint pad">{tr("세션 없음")}</p>'
     tabs = f'<span class="tab on">{tr("보관된 세션") if archived else tr("세션")} {len(mine)}</span><span class="right">{"".join(avatar(m) for m in members)}<a href="/c/{quote(topic)}">{tr("설정")}</a></span>'
     main = f'<div class="main">{head(f"# {esc(label(topic))}", label(topic), tabs)}<div class="scroll">{rows}</div>{composer("/new", tr("새 세션: 에이전트에게 맡길 일. @이름으로 지목, @모두는 전원"), topic)}</div>'
     return page(label(topic), "main", [side(threads, topics, topic), main])
@@ -318,7 +320,7 @@ def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, s
         f'<button class="btn">{tr("바꾸기")}</button></form><p class="hint">{tr("화면에 보이는 이름만 바뀜. 기록 폴더는 그대로(")}{esc(topic)}{tr("). 비우면 원래 이름.")}</p>'
         f'<h2>{tr("순서")}</h2><form class="line" method="post" action="/c/{quote(topic)}/shift">'
         f'<button class="btn" name="to" value="up"{" disabled" if at == 0 else ""}>{tr("위로")}</button>'
-        f'<button class="btn" name="to" value="down"{" disabled" if at == len(topics) - 1 else ""}>{tr("아래로")}</button><span class="hint">{tr("사이드바에서")} {at + 1}{tr("번째. 마우스로는 끌어서도 바꿈.")}</span></form>'
+        f'<button class="btn" name="to" value="down"{" disabled" if at == len(topics) - 1 else ""}>{tr("아래로")}</button></form>'
     )
     body = (
         "".join(f'<p class="warn">{esc(note)}</p>' for note in notes) + place
@@ -334,7 +336,7 @@ def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, s
     return page(f"{label(topic)} {tr('설정')}", "main", [side(threads, topics, topic), main])
 
 
-def render_skills(threads, topics, made, counts, editing=None, notes=(), draft=None):
+def render_skills(threads, topics, made, editing=None, notes=(), draft=None):
     """Skills made here: the list, and the form that makes or changes one. made: (name, description) pairs.
 
     counts: how many commands and skills the '/' menu offers in all. editing: (name, description, body) of the one being changed.
@@ -353,7 +355,7 @@ def render_skills(threads, topics, made, counts, editing=None, notes=(), draft=N
         f'<label>{tr("이름")} {field}</label><label>{tr("설명")} <input name="desc" required maxlength="300" size="70" value="{esc(desc)}" placeholder="{tr("언제 쓰는 스킬인지 한 줄. 에이전트가 이 설명을 보고 고름")}"></label>'
         f'<label>{tr("내용")}<textarea name="body" required rows="12" placeholder="{tr("에이전트가 따를 지시. Markdown.")}">{esc(body)}</textarea></label>'
         f'<div class="line"><button class="btn pri">{tr("저장") if editing else tr("만들기")}</button>{f"<a class=btn href=/skills>{tr('취소')}</a>" if editing else ""}</div></form>'
-        f'<p class="hint">{tr("모든 에이전트가 쓸 수 있고, 입력란에서 /이름 으로 실행함. 지금 / 목록에는 명령과 스킬이 모두")} {counts}{tr("개 있음. 기존 스킬과 플러그인 스킬은 여기서 바꿀 수 없음.")}</p>'
+        f'<p class="hint">{tr("기존 스킬과 플러그인 스킬은 여기서 바꿀 수 없음.")}</p>'
     )
     main = f'<div class="main">{head("", tr("스킬"))}<div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
     return page(tr("스킬"), "main", [side(threads, topics), main])
@@ -512,18 +514,21 @@ def talk(thread, view=None, opened=None):
 
 
 def btw_items(items):
-    """The side questions (/btw) of a session with their answers, oldest first. "" when none are open."""
+    """The side questions (/btw) of a session with their answers, oldest first, drawn as the talk draws messages: mine, then the agent's. "" when none are open."""
     out = []
     for item in items:
-        answer = f'<div class="md">{render_md(item["answer"])}</div>' if item["answer"] is not None else f'<p class="tm wait">{tr("답하는 중…")}</p>'
-        out.append(f'<div class="bq"><div class="bqq">{esc(item["question"])}</div><div class="l1"><span class="nm">{esc(shown(item["agent"]))}</span> <span class="tm">{esc(item["time"])}</span></div>{answer}</div>')
+        answer = f'<div class="body md">{render_md(item["answer"])}</div>' if item["answer"] is not None else f'<p class="tm wait">{tr("답하는 중…")}</p>'
+        head = lambda name: f'<div class="l1"><span class="nm">{esc(shown(name))}</span><span class="tm">{esc(item["time"])}</span></div>'
+        mine = f'<div class="msg">{avatar(USER)}<div>{head(USER)}<div class="body bqq">{esc(item["question"])}</div></div></div>'
+        theirs = f'<div class="msg">{avatar(item["agent"])}<div>{head(item["agent"])}{answer}</div></div>'
+        out.append(f'<div class="bq">{mine}{theirs}</div>')
     return "".join(out)
 
 
 def btw_pane(url, items):
     """The panel of side questions beside the talk: the talk goes on at the left, x shuts the panel."""
     return (
-        f'<div class="pane btw" id="btw">{GRIP()}<div class="ph"><b>/btw</b><span class="tm">{tr("곁가지 질문 · 대화에 남지 않음")}</span>'
+        f'<div class="pane btw" id="btw">{GRIP()}<div class="ph"><b>/btw</b>'
         f'<form class="xf" method="post" action="{esc(url)}/btw-close"><button class="x" title="{tr("닫기")}">×</button></form></div>'
         f'<div class="pb" id="btwbody">{btw_items(items)}</div></div>'
     )
@@ -602,7 +607,7 @@ def options_pane(thread, view, models, efforts):
     if view.get("sessions"):
         names = "".join(f"<option>{esc(name)}</option>" for name in view["sessions"])
         out += f'<h2>{tr("세션 압축")}</h2><form class="line" method="post" action="{esc(thread["url"])}/compact"><select name="agent">{names}</select><button class="btn">{tr("압축")}</button></form>'
-    return out + f'<p class="hint">{tr("글로도 가능: /model, /effort, /compact @이름, /clear, /usage, /agents, /btw @이름 질문")}</p>'
+    return out
 
 
 def manage_pane(thread, topics=()):
@@ -611,7 +616,7 @@ def manage_pane(thread, topics=()):
     others = "".join(f'<option value="{esc(t)}">{esc(label(t))}</option>' for t in topics if t != thread["channel"])
     move = (
         f'<h2>{tr("주제")}</h2><form class="line" method="post" action="{esc(thread["url"])}/move"><select name="topic">{others}</select><button class="btn">{tr("이 주제로 옮기기")}</button></form>'
-        f'<p class="hint">{tr("사이드바에서 세션을 주제 위로 끌어도 됨. 작업 폴더가 다른 주제로 옮기면 에이전트 세션을 새로 시작함.")}</p>' if others else ""
+        f'<p class="hint">{tr("작업 폴더가 다른 주제로 옮기면 에이전트 세션을 새로 시작함.")}</p>' if others else ""
     )
     return move + (
         f'<h2>{tr("제목")}</h2><form class="line" method="post" action="{esc(thread["url"])}/rename">'

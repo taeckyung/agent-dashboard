@@ -5,6 +5,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   // Words of this file in the page's language, by id: the server puts them on <html data-t> (i18n.JS).
   const tr = (id) => (JSON.parse(document.documentElement.dataset.t || "{}"))[id] || id;
+  const MINE = document.currentScript?.dataset.v || "";  // the app.js this tab runs; after a restart the server may have another
   const wide = () => matchMedia("(min-width:901px)").matches;
   let watch = null; // AbortController of whatever keeps the current page up to date
   let shelved = null; // {path, top} of the talk when a panel last covered it: on a phone the panel hides it and its scroll reads 0
@@ -44,6 +45,8 @@
     const app = doc.querySelector(".app");
     if (!app) return false;
     keepDrafts();
+    const theirs = doc.querySelector("script[data-v]")?.dataset.v;
+    if (theirs && MINE && theirs !== MINE) { location.href = url; return true; }  // the page needs the app.js the server has now: load it whole
     const side = $(".side")?.scrollTop || 0;
     const same = new URL(url, location.href).pathname === location.pathname;  // the same session: a panel opened, a question closed
     const box = $("#thread");
@@ -118,6 +121,7 @@
 
   // One part of a session changed: replace that part only. A part sent without its HTML is one we already hold.
   function apply(box, data) {
+    if (data.js && MINE && data.js !== MINE) { keepDrafts(); location.reload(); return; }  // the server was restarted with another app.js: this tab's one would miss what it sends
     const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     const have = new Map([...box.children].map(node => [node.dataset.k, node]));
     let before = null;

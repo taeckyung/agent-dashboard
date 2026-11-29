@@ -54,11 +54,11 @@ def render(status, first, errors=(), fields=None):
         "".join(f'<p class="warn">{esc(e)}</p>' for e in errors)
         + f'<form class="skillform" method="post" action="{"/setup" if first else "/settings"}"><h1>{esc(title)}</h1>'
         + claude_part(status)
-        + f'<h2>{esc(t("작업 폴더"))}</h2><p class="hint">{esc(t("에이전트가 일하는 기본 폴더. 주제마다 따로 정할 수도 있음."))}</p>'
+        + f'<h2>{esc(t("작업 폴더"))}</h2><p class="hint">{esc(t("주제마다 따로 정할 수도 있음."))}</p>'
         f'<label>{esc(t("작업 폴더"))} <input name="cwd" value="{esc(one("cwd", store.DEFAULT_CWD or ""))}"></label>'
         + password_part(first)
         + f'<h2>{esc(t("언어"))}</h2><label>{esc(t("언어"))} <select name="language">{options(language, ("en", "ko"))}</select></label>'
-        f'<h2>{esc(t("역할 묶음"))}</h2><p class="hint">{esc(t("처음 쓸 에이전트 역할. 나중에 역할 화면에서 고칠 수 있음."))}</p>'
+        f'<h2>{esc(t("역할 묶음"))}</h2><p class="hint">{esc(t("나중에 역할 화면에서 고칠 수 있음."))}</p>'
         f'<label>{esc(t("역할 묶음"))} <select name="bundle">{options(bundle, store.BUNDLES)}</select></label>{replace}'
         f'<h2>{esc(t("알림"))}</h2><p class="hint">{esc(keys)}</p>'
         f'<div class="line"><button class="btn pri">{esc(t("저장하고 시작") if first else t("저장"))}</button>'

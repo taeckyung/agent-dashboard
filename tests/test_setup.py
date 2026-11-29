@@ -144,6 +144,7 @@ def main():
         check("the setup page finds claude on PATH and its version", code == 200 and os.path.normcase(str(claude)) in os.path.normcase(page) and "2.1.0" in page)
         check("the setup page says when claude is not logged in, and how to log in", "not logged in" in page.lower() and "claude" in page and "/login" in page)
         check("a fresh install shows the setup in English", not HANGUL.search(page))
+        check("no grey line repeats its heading; the rule it adds stays", "Default folder the agents work in" not in page and "agent roles to start with" not in page and "Each topic can have its own" in page and "edit them later on the roles page" in page)
         check("push keys are made on the first start", (data / "env").is_file() and "VAPID_PRIVATE_KEY=" in (data / "env").read_text() and json.loads(web.go("GET", "/push/key")[2])["key"])
 
         good = {"claude_bin": "", "cwd": str(projects), "password": "correct horse battery", "again": "correct horse battery", "language": "en", "bundle": "en"}

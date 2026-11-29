@@ -116,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
     push_key = ""  # the server's push key; "" as on an address without push
     posted = []  # the paths the forms were sent to
     side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
-    btw, btw_v = [], ""  # the side questions of /btw-page and the version its live channel gives ("" for none)
+    btw, btw_v, stale_served = [], "", 0  # the side questions of /btw-page and the version its live channel gives ("" for none)
 
     def log_message(self, *args):
         pass
@@ -165,6 +165,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, session(Handler.lines, '<div class="side" data-unread="2" data-badge="dot"></div>').encode())
         if path == "/badge-running":  # a sidebar with replies not yet seen while an agent still runs
             return self.answer(200, session(Handler.lines, '<div class="side" data-unread="2" data-badge="0"></div>').encode())
+        if path == "/stale-page":  # a tab that still runs the app.js of before a restart: the first look serves an old version
+            Handler.stale_served += 1
+            page = btw_page()
+            return self.answer(200, (page.replace(f'data-v="{pages.JS_VERSION}"', 'data-v="old"') if Handler.stale_served == 1 else page).encode())
+        if path == "/stale-page/live":
+            data = {"v": "s1", "items": [[str(i), f"h{i}", None] for i in range(5)], "dock": "", "working": "", "status": "", "need": False, "side": "", "title": "", "btw": "", "js": pages.JS_VERSION}
+            return self.answer(200, json.dumps(data).encode(), "application/json")
         if path == "/btw-page":
             return self.answer(200, btw_page().encode())
         if path == "/btw-page/live" and Handler.btw_v and f"v={Handler.btw_v}&" not in self.path:
@@ -794,6 +801,7 @@ def btw_panel(browser, origin):
     page.click("button.send")
     page.wait_for_selector("#btw", timeout=3000)
     check("sending /btw opens the side panel at once, with the question and an answering mark", "지금 뭐 해?" in page.inner_text("#btw") and "답하는 중" in page.inner_text("#btw"))
+    check("in the panel the question is mine and the answer the agent's, drawn as the talk draws them", page.locator("#btw .msg .av.me").count() == 1 and page.locator("#btw .msg .nm").all_inner_texts() == ["나", "기획자"])
     check("the talk stays beside the panel and holds no side question", page.is_visible("#thread") and "지금 뭐 해?" not in page.inner_text("#thread"))
     Handler.btw[-1]["answer"] = "테스트를 돌리는 중"
     Handler.btw_v = "b1"
@@ -811,6 +819,16 @@ def btw_panel(browser, origin):
     check("on a phone the side panel covers the screen", bool(box) and box["width"] >= 389 and box["height"] >= 800 and not page.is_visible("#thread"))
     ctx.close()
     Handler.btw = []
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.goto(origin + "/stale-page")
+    for _ in range(50):  # the first live answer names a newer app.js: the tab loads the page again
+        if Handler.stale_served >= 2:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_load_state()
+    page.wait_for_timeout(500)  # a second reload would show here
+    check("a tab running the app.js of before a restart loads itself again, once", Handler.stale_served == 2 and page.locator("script[data-v]").get_attribute("data-v") == pages.JS_VERSION)
+    page.close()
 
 
 def main():

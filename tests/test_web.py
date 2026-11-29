@@ -1163,6 +1163,7 @@ async def commands():
     code, _, _ = await post(url + "/say", {"text": "/btw BTWWAIT 두 번째 질문"})
     page, data = (await get(url))[1], json.loads((await get(url + "/live"))[1])
     check("right after '/btw' is sent the page has the side panel with the question, marked as being answered", code == 303 and 'id="btw"' in page and "두 번째 질문" in page and "답하는 중" in page and "답하는 중" in data["btw"])
+    check("a page names the app.js it was served with, and the live channel names the one the server has", f'data-v="{web.pages.JS_VERSION}"' in page and data["js"] == web.pages.JS_VERSION and len(web.pages.JS_VERSION) >= 8)
     check("the side question is not drawn in the talk", "두 번째 질문" not in web.pages.talk(by()[thread], engine.view(thread)))
     await until(idle)
     page = (await get(url))[1]
@@ -1182,7 +1183,7 @@ async def commands():
     check("a name Claude Code already uses is refused even before the menu was ever opened", "이미 있는" in early and not (ROOT / "skills" / "context").exists() and skills.CACHE["names"] == kept)
     check("a command cannot start a session, a skill can", (await post("/new", {"channel": "general", "text": "/model opus"}))[0] == 400)
     page = (await get("/skills"))[1]
-    check("the skills page shows the form and no skill made here yet", "여기서 만든 스킬 없음" in page and 'action="/skills"' in page and "모두 15개" in page)
+    check("the skills page shows the form and no skill made here yet", "여기서 만든 스킬 없음" in page and 'action="/skills"' in page)
     code, _, where = await post("/skills", {"name": "my-check", "desc": "점검 목록을\n따름", "body": "1. 확인\n2. <script>x</script>"})
     made = ROOT / "skills" / "my-check" / "SKILL.md"
     check("a skill is saved where Claude Code reads personal skills, in its format", code == 303 and where == "/skills" and made.read_text() == '---\nname: my-check\ndescription: "점검 목록을 따름"\n---\n\n1. 확인\n2. <script>x</script>\n' and skills.made() == ["my-check"])
@@ -1339,6 +1340,21 @@ async def state_race():
     check("state race: the saved file holds every thread's last mark", all(json.loads((ROOT / "web_state.json").read_text())["web"]["read"].get(f"race-{n}") == 60 for n in range(8)))
 
 
+async def no_obvious_hints():
+    """No grey line says what the screen already shows; lines that tell a rule or a consequence stay."""
+    url, thread = await start("힌트 확인용 세션")
+    await until(idle)
+    await post(url + "/say", {"text": "/btw 힌트 창"})
+    talk, settings = (await get(url))[1], (await get(url + "?tab=set"))[1]
+    await until(idle)
+    await post(url + "/btw-close", {})
+    topic, made = (await get("/c/general"))[1], (await get("/skills"))[1]
+    shown = talk + settings + topic + made
+    gone = ["파일 끌어다 놓기", "대화에 남지 않음", "마우스로는 끌어서도 바꿈", "아래에 맡길 일을 쓰면 시작", "글로도 가능", "주제 위로 끌어도 됨", "입력란에서 /이름 으로 실행함"]
+    check("the obvious grey lines are gone", 'id="btw"' in talk and not [line for line in gone if line in shown])
+    check("grey lines that tell a rule or a consequence stay", all(line in shown for line in ("아무도 고르지 않으면 전원", "기존 스킬과 플러그인 스킬은 여기서 바꿀 수 없음", "이 세션의 다음 턴부터 적용")))
+
+
 async def repeated_question():
     """card fix 2: an agent that asks again in the same words a question the user already answered gets no new card."""
     entry = lambda speaker, text, kind: {"speaker": speaker, "text": text, "kind": kind, "stored": kind, "questions": [text] if kind == board.QUESTION else [], "summary": text, "maybe": []}
@@ -1430,6 +1446,30 @@ async def queue_first():
     core.hold(thread, ["연구원"])
     core.stop_thread(thread)
     check("a stop drops the handoffs held back too", not core.HELD.get(thread))
+
+
+async def held_after_error():
+    """A1: the chain of a waiting message fails: the handoffs held for after it are dropped, said so, and never run later."""
+    url, thread = await start("HELDERR 첫 메시지")
+    await until(idle)
+    core.hold(thread, ["연구원"])
+    real = core.run_chain
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("chain failed")
+
+    core.run_chain = boom
+    try:
+        await post(url + "/say", {"text": "HELDERR 오류 날 메시지"})
+        await until(idle)
+    finally:
+        core.run_chain = real
+    said = [e["text"] for e in by()[thread]["entries"]]
+    check("A1: a failed chain drops the handoffs held for after it, and the session says which", not core.HELD.get(thread) and any("연구원" in text and "취소" in text for text in said))
+    before = len([c for c in calls() if c["role"] == "연구원" and "HELDERR" in c["prompt"]])
+    await post(url + "/say", {"text": "HELDERR 다음 메시지"})
+    await until(idle)
+    check("A1: the next message does not wake the dropped handoffs", len([c for c in calls() if c["role"] == "연구원" and "HELDERR" in c["prompt"]]) == before)
 
 
 async def moving():
@@ -2167,7 +2207,7 @@ async def main():
     old_logs()
     scan_cache()
     markdown()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)
