@@ -453,26 +453,38 @@ def cmd_clear(thread):
     return t("세션 {n}개를 초기화함. 에이전트는 다음 메시지부터 이전 대화를 기억하지 못함.", n=len(keys))
 
 
-async def cmd_compact(client, channel, thread, args):
-    """Run /compact in one agent's session of this thread."""
+def compact_target(channel, thread, args):
+    """(agent, problem) of '/compact [@이름]': the lead when no name is given; problem when it has no session here."""
     name = args[0].lstrip("@") if args else store.LEAD
-    key = f"{thread}|{name}"
-    if base(name) not in AGENTS or not STATE["sessions"].get(key):
-        return t("압축할 세션이 없음: {name}", name=name)
-    if busy(thread):
-        return t("진행 중인 작업이 있음. 끝난 뒤 다시 시도할 것.")
+    if base(name) not in AGENTS or not STATE["sessions"].get(f"{thread}|{name}"):
+        return name, t("압축할 세션이 없음: {name}", name=name)
+    return name, None
+
+
+async def compact_session(client, channel, thread, name):
+    """Run /compact in one agent's session. The caller holds the thread's lock. Returns the report."""
 
     async def quiet(text, tool):
         pass
 
-    async with LOCKS.setdefault(thread, asyncio.Lock()):
-        STOPPED.discard(thread)
-        await say(client, channel, thread, t("_{name} 세션 압축 중..._", name=name))
-        cwd = work_dir(channel, name)
-        reply, session_id = await run_claude(name, "/compact", members_of(channel), STATE["sessions"][key], cwd, quiet, thread, channel)
+    key = f"{thread}|{name}"
+    STOPPED.discard(thread)
+    await say(client, channel, thread, t("_{name} 세션 압축 중..._", name=name))
+    reply, session_id = await run_claude(name, "/compact", members_of(channel), STATE["sessions"][key], work_dir(channel, name), quiet, thread, channel)
     STATE["sessions"][key] = session_id
     save_state()
     return t("{name} 세션을 압축함.", name=name) if reply == EMPTY else t("{name} 세션 압축 결과: {reply}", name=name, reply=reply)
+
+
+async def cmd_compact(client, channel, thread, args):
+    """Run /compact in one agent's session of this thread. Refused while a turn runs (the web waits instead)."""
+    name, problem = compact_target(channel, thread, args)
+    if problem:
+        return problem
+    if busy(thread):
+        return t("진행 중인 작업이 있음. 끝난 뒤 다시 시도할 것.")
+    async with LOCKS.setdefault(thread, asyncio.Lock()):
+        return await compact_session(client, channel, thread, name)
 
 
 BTW_TOOLS = "Read,Grep,Glob"  # a side question may look at files, never change them or run anything

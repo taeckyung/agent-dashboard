@@ -37,7 +37,7 @@ If you install under your own account instead (`sh install.sh --user-install`, o
 
 Two checks limit what an agent does without asking you:
 
-- Each role has a list of allowed tools. A tool outside the list is denied, except that the agent may ask you a question or present a plan.
+- Each role has a list of tools that run without asking. A tool outside the list is put to you as a permission request (allow, allow for this task, deny), unless Claude Code's own settings for the account already allow it: allow rules in `~/.claude/settings.json`, for example, apply before the dashboard is asked, and the dashboard cannot override them. Under your own account those are your settings; the dedicated account of a system install starts with none.
 - After you approve a plan, the agent may also edit files and run shell commands inside the work folder. This check reads the command text. It refuses paths outside the folder, `..`, `~`, variables, command substitution, and words such as `push`, `commit`, `sudo` and `ssh`.
 
 The second check works on text, so a command that hides its intent (a script the agent wrote a moment earlier, for example) passes it. It keeps a cooperative agent inside the scope you approved. It does not stop a hostile one, and it does not apply at all to a role that already has `Bash` in its tool list.

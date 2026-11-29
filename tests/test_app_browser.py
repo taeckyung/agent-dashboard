@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -193,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/btw-page/say":  # as web.engine.submit: the side question opens the panel at once, unanswered
             question = re.search(rb"/btw ([^\r\n]*)", body)
             if question:
-                Handler.btw.append({"time": "10:00", "agent": "기획자", "question": question.group(1).decode(), "answer": None})
+                Handler.btw.append({"time": "10:00", "started": time.time(), "agent": "기획자", "question": question.group(1).decode(), "answer": None})
             return self.answer(303, Location="/btw-page")
         if self.path == "/btw-page/btw-close":
             Handler.btw = []
@@ -815,6 +816,8 @@ def btw_panel(browser, origin):
     Handler.btw_v = "b0"
     page.wait_for_function("document.getElementById('btwbody')?.innerText.includes('테스트를 돌리')", timeout=5000)
     check("the answer shows as it is written, still marked as being answered", "답하는 중" in page.inner_text("#btw"))
+    secs = int(re.search(r"(\d+)초", page.inner_text("#btwbody")).group(1))
+    check(f"C1: a live answer drawn from an older look keeps counting on, not back from 0 ({secs}s)", secs >= 2)
     Handler.btw[-1]["answer"] = "테스트를 돌리는 중"
     Handler.btw_v = "b1"
     page.wait_for_function("document.getElementById('btwbody')?.innerText.includes('테스트를 돌리는 중')", timeout=5000)
@@ -822,6 +825,13 @@ def btw_panel(browser, origin):
     page.click("#btw .x")
     page.wait_for_function("!document.getElementById('btw')", timeout=3000)
     check("the close button shuts the panel; the talk remains", page.is_visible("#thread") and Handler.btw == [])
+    page.fill("textarea", "/btw 지금 뭐 해?")
+    page.click("button.send")
+    page.wait_for_selector("#btw .wait", timeout=3000)
+    page.wait_for_timeout(1200)
+    secs = int(re.search(r"(\d+)초", page.inner_text("#btwbody")).group(1))
+    check(f"D2: the same question asked again after the panel was shut counts from 0, not from the first time ({secs}s)", secs <= 2)
+    Handler.btw, Handler.btw_v = [], ""
     page.close()
     Handler.btw, Handler.btw_v = [{"time": "10:00", "agent": "기획자", "question": "폰에서 묻기", "answer": None}], ""
     ctx = browser.new_context(**PHONE)

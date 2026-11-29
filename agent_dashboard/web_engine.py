@@ -62,6 +62,8 @@ KEY_RE = re.compile(r"\d{1,6}:(m?\d{1,3}|s|e)")  # a waiting item: entry index, 
 LIVE: dict[str, dict] = {}  # thread -> {agent: text written so far}, while its turn runs
 QUEUED: dict[str, list] = {}  # thread -> messages waiting behind a running turn
 ANSWERING: dict[str, list] = {}  # thread -> the waiting messages that answer a question: its card is closed already
+LATER: dict[str, list] = {}  # thread -> commands waiting for the work to reach a turn's end (/compact), shown with the queue
+COMPACTING: dict[str, str] = {}  # thread -> the agent whose session is being compacted
 BEHIND: dict[str, list] = {}  # thread -> the same waiting messages, with whether they can go on with the one before them
 CARDS: dict[str, dict] = {}  # message ts -> a question, plan or permission request that waits for a click
 ALLOWED: set[str] = set()  # runs the user allowed every tool for
@@ -335,7 +337,7 @@ async def decide(client, request, render, look=None, noted=None):
 
 
 core.agent_turn, runner.read_stream, core.record, approvals.decide = live_turn, traced_stream, recorded, decide
-core.users_waiting = lambda thread: bool(QUEUED.get(thread))  # a message sent while a chain runs goes after the running turn, before the handoffs left
+core.users_waiting = lambda thread: bool(QUEUED.get(thread) or LATER.get(thread))  # a message sent while a chain runs goes after the running turn, before the handoffs left
 
 
 async def press(thread, ts, pressed, checks):
@@ -412,6 +414,8 @@ async def say(thread, topic, text, answers=None, attached=()):
                 problem = refused_folder(" ".join(words[1:]))
                 if problem:
                     return note(thread, problem)
+            if words[0] == "/compact":
+                return await compact_later(thread, topic, body, words[1:])
             return await core.command(CLIENT, topic, thread, body, True)
         members, stops, waiting = core.members_of(topic), core.STOPS.get(thread, 0), working(thread)
         if waiting:
@@ -539,6 +543,10 @@ async def side_chain(thread, topic, lead, members, plan):
     SIDE[thread] = SIDE.get(thread, 0) + 1
     stops = core.STOPS.get(thread, 0)
     try:
+        while COMPACTING.get(thread):  # a compaction holds the session: two runs must never resume it at once
+            await asyncio.sleep(0.1)
+        if core.STOPS.get(thread, 0) != stops:
+            return
         LEADING.set(True)
         handed = await live_turn(CLIENT, topic, thread, lead, members, None, plan)
         LEADING.set(False)
@@ -685,7 +693,7 @@ def view(thread):
     cards = [(ts, dict(card)) for ts, card in list(CARDS.items()) if card["thread"] == thread]
     sessions = [key.split("|", 1)[1] for key in list(STATE["sessions"]) if key.startswith(f"{thread}|")]
     return {
-        "live": dict(LIVE.get(thread, {})), "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])), "answering": list(ANSWERING.get(thread, [])), "cards": cards,
+        "live": dict(LIVE.get(thread, {})), "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "cards": cards,
         "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
     }
 
@@ -718,6 +726,35 @@ def close(thread, key):
     if KEY_RE.fullmatch(key) and key not in G["closed"].setdefault(thread, []):
         G["closed"][thread].append(key)
         save_state()
+
+
+async def compact_later(thread, topic, body, args):
+    """/compact: not refused while agents work. It waits, shown as waiting, takes the next turn's end (core.users_waiting),
+    and the handoffs held for it go on afterwards."""
+    name, problem = core.compact_target(topic, thread, args)
+    if problem:
+        return await core.say(CLIENT, topic, thread, problem)
+    stops = core.STOPS.get(thread, 0)
+    LATER.setdefault(thread, []).append(body)
+    try:
+        async with core.LOCKS.setdefault(thread, asyncio.Lock()):
+            while SIDE.get(thread):  # a chain started by an interruption runs outside the lock: wait for it as well
+                await asyncio.sleep(0.1)
+            LATER[thread].remove(body)
+            if core.STOPS.get(thread, 0) != stops:  # stopped while waiting: nothing runs
+                return
+            COMPACTING[thread] = name
+            try:
+                await core.say(CLIENT, topic, thread, await core.compact_session(CLIENT, topic, thread, name))
+            finally:
+                COMPACTING.pop(thread, None)
+            held = core.resume(thread)
+            if held:
+                COMMAND.set(False)  # the handoffs are agents' turns again: their answers go to the transcript
+                await core.run_chain(CLIENT, topic, thread, held, core.members_of(topic))
+    finally:
+        if body in LATER.get(thread, []):
+            LATER[thread].remove(body)
 
 
 def ask_btw(thread, topic, text):

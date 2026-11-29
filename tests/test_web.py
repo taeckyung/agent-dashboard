@@ -68,6 +68,8 @@ store.write_text(str(n))
 role = re.search("'(.+?)' 역할", args[args.index("--append-system-prompt") + 1]).group(1)
 with open(fd / "calls.jsonl", "a") as f:
     f.write(json.dumps({"role": role, "prompt": prompt, "sid": sid, "args": args, "cwd": os.getcwd()}) + "\\n")
+if prompt == "/compact" and (fd / "slow_compact").exists():  # a compaction that takes a while (D1)
+    time.sleep(3)
 def emit(o):
     print(json.dumps(o), flush=True)
 def approve(requests):
@@ -1343,6 +1345,40 @@ async def state_race():
     check("state race: the saved file holds every thread's last mark", all(json.loads((ROOT / "web_state.json").read_text())["web"]["read"].get(f"race-{n}") == 60 for n in range(8)))
 
 
+async def compact_while_working():
+    """/compact sent while a chain runs is not refused: it waits, shown as waiting, and runs at the next turn's end; the chain goes on after it."""
+    url, thread = await start("압축할 세션 만들기")
+    await until(idle)
+    sid = store.STATE["sessions"][f"{thread}|기획자"]
+    await post(url + "/say", {"text": "RELAY 압축 대기 확인"})
+    await until(lambda: "기획자" in engine.LIVE.get(thread, {}))
+    await post(url + "/say", {"text": "/compact 기획자"})
+    waiting = engine.view(thread)["queued"]
+    await until(idle, 30)
+    roles = [(c["role"], c["prompt"] == "/compact") for c in calls() if "RELAY" in c["prompt"] or c["prompt"] == "/compact"][-4:]
+    notes = " ".join(n[1] for n in engine.view(thread)["notes"])
+    check("/compact while agents work waits in the queue instead of being refused", waiting == ["/compact 기획자"] and "진행 중인 작업" not in notes)
+    check("it runs in that agent's session once the running turn is over, and the handoff left follows it", roles == [("기획자", False), ("기획자", True), ("연구원", False), ("리뷰어", False)] and "압축" in notes
+          and [c for c in calls() if c["prompt"] == "/compact"][-1]["args"].count(sid) == 1)
+
+
+async def compact_then_interrupt():
+    """D1: an interruption sent while a session is compacted waits for the compaction: two runs never share the session."""
+    url, thread = await start("COMPACTCUT 압축할 세션")
+    await until(idle)
+    (ROOT / "slow_compact").touch()
+    try:
+        await post(url + "/say", {"text": "/compact 기획자"})
+        await until(lambda: engine.COMPACTING.get(thread), 5)
+        await post(url + "/say", {"text": "COMPACTCUT 압축 중에 끼어듦", "interrupt": "1"})
+        await asyncio.sleep(1)
+        during = engine.COMPACTING.get(thread) and not [c for c in calls() if "압축 중에 끼어듦" in c["prompt"]]
+        await until(idle, 30)
+    finally:
+        (ROOT / "slow_compact").unlink()
+    check("D1: an interruption during a compaction starts the lead only once the compaction is over", bool(during) and len([c for c in calls() if "압축 중에 끼어듦" in c["prompt"]]) == 1)
+
+
 async def no_obvious_hints():
     """No grey line says what the screen already shows; lines that tell a rule or a consequence stay."""
     url, thread = await start("힌트 확인용 세션")
@@ -2210,7 +2246,7 @@ async def main():
     old_logs()
     scan_cache()
     markdown()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)

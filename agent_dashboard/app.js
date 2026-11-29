@@ -5,6 +5,7 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   // Words of this file in the page's language, by id: the server puts them on <html data-t> (i18n.JS).
   const tr = (id) => (JSON.parse(document.documentElement.dataset.t || "{}"))[id] || id;
+  const btwStarts = new Map();  // /btw question (data-id) -> the earliest start this tab worked out: a live answer that waited up to 25 s carries an older data-age
   const MINE = document.currentScript?.dataset.v || "";  // the app.js this tab runs; after a restart the server may have another
   const wide = () => matchMedia("(min-width:901px)").matches;
   let watch = null; // AbortController of whatever keeps the current page up to date
@@ -148,7 +149,7 @@
     }
     const btw = document.getElementById("btwbody");  // the /btw panel: the answer fills it in place
     if (typeof data.btw === "string" && !btw !== !data.btw && !$(".pane:not(.btw)")) { go(location.href, false); return; }  // opened or shut elsewhere: draw the page again
-    if (btw && typeof data.btw === "string" && btw.innerHTML !== data.btw) { btw.innerHTML = data.btw; btw.scrollTop = btw.scrollHeight; }
+    if (btw && typeof data.btw === "string" && btw.innerHTML !== data.btw) { btw.innerHTML = data.btw; btw.scrollTop = btw.scrollHeight; countBtw(); }
     if (bottom) box.scrollTop = box.scrollHeight;
     if (data.title) document.title = data.title;
     const heading = $(".head h1");
@@ -598,10 +599,18 @@
   });
 
   // A /btw answer being made: count the seconds on from what the server last drew (data-age), with no clock of the server needed.
-  setInterval(() => document.querySelectorAll(".wait[data-age]").forEach(el => {
-    el.dataset.t0 ||= Date.now() - el.dataset.age * 1000;
-    el.textContent = tr("btw_waiting").replace("{n}", Math.floor((Date.now() - el.dataset.t0) / 1000));
-  }), 1000);
+  // An older data-age never moves the start later: the count goes on instead of falling back.
+  function countBtw() {
+    const waiting = document.querySelectorAll(".wait[data-age]");
+    if (!waiting.length) btwStarts.clear();  // nothing is being answered: what was kept is of no use any more
+    waiting.forEach(el => {
+      const key = el.dataset.id || "";  // the server's mark of that question: the same words asked again are another question
+      const start = Math.min(btwStarts.get(key) ?? Infinity, Date.now() - el.dataset.age * 1000);
+      btwStarts.set(key, start);
+      el.textContent = tr("btw_waiting").replace("{n}", Math.floor((Date.now() - start) / 1000));
+    });
+  }
+  setInterval(countBtw, 1000);
 
   // talk: where the messages were scrolled to, when the page that was swapped in is the same session.
   function init(talk = null) {

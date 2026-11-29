@@ -95,7 +95,7 @@ def render_roles(editing=None, errors=(), fields=None):
         "".join(f'<p class="warn">{esc(e)}</p>' for e in errors)
         + f'<form class="skillform" method="post" action="/roles"><h2>{esc(t("역할 고치기") if editing else t("새 에이전트"))}</h2>'
         f'<label>{esc(t("이름"))} {name_field}</label>'
-        f'<fieldset><legend>{esc(t("허용 도구 (Edit, Write, Bash는 파일 수정과 명령 실행 권한)"))}</legend>{tools}</fieldset>'
+        f'<fieldset><legend>{esc(t("묻지 않고 실행할 도구 (Edit, Write, Bash는 파일 수정과 명령 실행. 목록 밖 도구는 실행 전에 물음, Claude Code 설정에서 이미 허용한 것은 제외)"))}</legend>{tools}</fieldset>'
         f'<label>{esc(t("모델"))} <select name="model">{models}</select></label>'
         f'<label class="line"><input type="checkbox" name="final" value="1"{final}> {esc(t("긴 협업의 끝에 한 번만 발언 (정리 역할)"))}</label>'
         f'<label>{esc(t("역할 설명 (첫 줄은 자동 배정에 쓰이는 한 줄 요약)"))}<textarea name="prompt" required rows="12">{esc(text)}</textarea></label>'

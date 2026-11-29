@@ -359,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
         view, kept = engine.view(tid), engine.G
         cards = [(ts, card["blocks"], card["note"]) for ts, card in view["cards"]]
         marks = [kept[key].get(tid) for key in ("closed", "dismissed", "targeted", "titles", "auto_titles")]
-        return repr((files, view["live"], view["summary"], view["queued"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"]))
+        return repr((files, view["live"], view["summary"], view["queued"], view["compacting"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"]))
 
     def live(self, found, have, hashes, opened, looked=False):
         """The changing parts of a session. Held until they differ from the version the browser has, or LIVE_WAIT passes.

@@ -95,6 +95,7 @@ def roles_page(web, data):
     agents = lambda: json.loads((data / "agents.json").read_text())
     code, _, page = web.go("GET", "/roles")
     check("the roles page lists every agent with an edit link", code == 200 and all('/roles?edit=' in page and name in page for name in agents()))
+    check("the tool list is named for what it does: tools that run without asking, the others asked first", "묻지 않고 실행할 도구" in page and "목록 밖 도구는 실행 전에 물음" in page and "허용 도구 (" not in page)  # the page is Korean by now
     new = {"name": "analyst", "tools": ["Read", "WebSearch"], "model": "sonnet", "prompt": "Role: analyses numbers.\nOutput: tables."}
     for broken, why in (({"name": "a b"}, "a name with a space"), ({"name": "all"}, "a reserved name"), ({"name": "기획자"}, "a name already taken"), ({"prompt": "  "}, "an empty role text"), ({"model": "bad model!"}, "a model name with odd characters")):
         code, _, page = web.go("POST", "/roles", urlencode_list({**new, **broken}))

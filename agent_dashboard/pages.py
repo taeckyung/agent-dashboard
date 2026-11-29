@@ -214,6 +214,8 @@ def working(thread, view):
     for name in view.get("live", {}):
         tools = [s for s in thread["running"].get(name, []) if s.get("type") == "tool"]
         lines.append(f'<span class="pulse"></span><b>{esc(name)}</b> {tr("작업 중")}{" · " + esc(tools[-1]["name"]) if tools else ""}')
+    if view.get("compacting"):
+        lines.append(f'<span class="pulse"></span><b>{esc(view["compacting"])}</b> {tr("세션 압축 중")}')
     answering = view.get("answering", [])
     lines += [f'<span class="wait">{tr("답 전달 대기 중:") if text in answering else tr("대기:")} {esc(one_line(text))}</span>' for text in view.get("queued", [])]
     if not thread["web"] or not (lines or view.get("cards")):
@@ -523,7 +525,7 @@ def btw_items(items):
         else:  # being made: what is written so far, then the seconds waited (app.js counts on from data-age)
             age = max(0, int(time.time() - item.get("started", time.time())))
             written = f'<div class="body bqq">{esc(item["partial"])}</div>' if item.get("partial") else ""
-            answer = f'{written}<p class="tm wait" data-age="{age}">{tr("답하는 중… {n}초", n=age)}</p>'
+            answer = f'{written}<p class="tm wait" data-age="{age}" data-id="{esc(str(item.get("started", "")))}">{tr("답하는 중… {n}초", n=age)}</p>'
         head = lambda name: f'<div class="l1"><span class="nm">{esc(shown(name))}</span><span class="tm">{esc(item["time"])}</span></div>'
         mine = f'<div class="msg">{avatar(USER)}<div>{head(USER)}<div class="body bqq">{esc(item["question"])}</div></div></div>'
         theirs = f'<div class="msg">{avatar(item["agent"])}<div>{head(item["agent"])}{answer}</div></div>'
