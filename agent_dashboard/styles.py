@@ -6,7 +6,7 @@ THEMES = [("light", "라이트"), ("dark", "다크"), ("green", "그린"), ("pur
 
 CSS = """
 :root { --accent:#00449E; --accent-bg:#EDF2FA; --ink:#1D1C1D; --mid:#454447; --soft:#7C7B80; --line:#E3E3E6;
-  --hover:#F6F6F7; --side:#1A1D21; --side-ink:#C9CACC; --side-hover:#2A2E34; --danger:#B42318; --bg:#fff; --field:#C6C8CE;
+  --hover:#EBEBED; --side:#1A1D21; --side-ink:#C9CACC; --side-hover:#2A2E34; --danger:#B42318; --bg:#F5F5F6; --field:#C6C8CE;
   --font:"Pretendard","Noto Sans KR",-apple-system,"Apple SD Gothic Neo","NanumGothic","Malgun Gothic",sans-serif;
   --mono:"JetBrains Mono","D2Coding",ui-monospace,Menlo,Consolas,monospace; }
 /* colour themes, chosen in the sidebar's settings: the same variables, other values */
@@ -18,7 +18,7 @@ CSS = """
 :root[data-theme="darkmodern"] { color-scheme:dark; --accent:#298EDB; --accent-bg:#20303B; --ink:#CCCCCC; --mid:#B5B5B5; --soft:#9D9D9D; --line:#2B2B2B;
   --hover:#2A2D2E; --side:#181818; --side-hover:#2A2D2E; --danger:#F85149; --bg:#1F1F1F; --field:#3C3C3C; }
 :root[data-theme="lightmodern"] { --accent:#005FB8; --accent-bg:#E6EFF8; --ink:#3B3B3B; --mid:#616161; --soft:#767676; --line:#E5E5E5;
-  --hover:#F2F2F2; --side:#181818; --side-hover:#2A2D2E; --field:#CECECE; }
+  --hover:#F2F2F2; --side:#181818; --side-hover:#2A2D2E; --bg:#fff; --field:#CECECE; }
 :root[data-theme="monokai"] { color-scheme:dark; --accent:#FA4989; --accent-bg:#472D31; --ink:#F8F8F2; --mid:#CCCCC7; --soft:#90908A; --line:#414339;
   --hover:#3E3D32; --side:#1E1F1C; --side-hover:#3E3D32; --danger:#FD971F; --bg:#272822; --field:#414339; }
 :root[data-theme="solarizeddark"] { color-scheme:dark; --accent:#3794D6; --accent-bg:#083B4E; --ink:#EEE8D5; --mid:#C0C4BB; --soft:#839496; --line:#073642;
@@ -162,8 +162,6 @@ label { font-size:13px; color:var(--mid); }
 .msg .nm { font-weight:800; }
 .msg .tm, .pane .tm { font-size:12px; color:var(--soft); }
 .msg .to { font-size:13px; color:var(--mid); border:1px solid var(--line); border-radius:99px; padding:0 9px; line-height:20px; white-space:nowrap; }
-.msg .raw { font-size:12.5px; color:var(--soft); white-space:nowrap; }
-.msg .raw:hover { color:var(--accent); }
 .msg .body { overflow-wrap:anywhere; }
 .msg.rec .body { color:var(--soft); }
 .msg.live pre.body { margin:0; white-space:pre-wrap; font:inherit; color:var(--mid); }
@@ -288,12 +286,21 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
 .codebox { position:relative; }
 .codebox .copy { position:absolute; top:4px; right:4px; background:var(--bg); opacity:.75; }
 .codebox .copy:hover { opacity:1; }
-.msg .foot { display:flex; align-items:center; gap:8px; min-height:26px; margin-top:2px; }  /* lower left: raw text, then icons; its room is always kept, so a hover moves nothing */
-.msg .tools { display:flex; gap:2px; opacity:0; }
-.msg .tools form { display:inline; margin:0; }
-.msg:hover .tools, .msg .tools:focus-within { opacity:1; }
-.msg.editing .tools { visibility:hidden; }  /* a click there would drop what is being typed; the row keeps its room */
-@media (hover:none) { .msg .tools { opacity:1; } }
+/* the right-click menu of a topic, a session and a message (app.js); a submenu opens beside its item */
+.ctx { position:fixed; z-index:30; min-width:180px; max-width:min(320px,90vw); max-height:70vh; overflow-y:auto; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:9px; box-shadow:0 6px 20px rgba(0,0,0,.16); padding:5px; font-size:14px; }
+.ctx [role=menuitem] { padding:6px 12px; border-radius:6px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; user-select:none; }
+.ctx [role=menuitem].on { background:var(--accent-bg); }
+.ctx [role=menuitem][aria-disabled] { color:var(--soft); cursor:default; }
+.ctx .has-sub { display:flex; gap:16px; }
+.ctx .has-sub::after { content:"›"; margin-left:auto; color:var(--soft); }
+.ctx hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }
+#thread .msg[data-i]:focus { outline:none; }
+#thread .msg[data-i]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; border-radius:6px; }  /* reached by Tab: the menu key opens its menu */
+@media (hover:none) {
+  .ctx [role=menuitem] { min-height:44px; display:flex; align-items:center; }
+  #thread .msg[data-i] { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }  /* a long press opens the menu, not the text selection */
+  #thread .msg textarea { -webkit-user-select:text; user-select:text; }
+}
 .editform { margin:4px 0; }
 .editform textarea { width:100%; box-sizing:border-box; font:inherit; font-size:14px; padding:7px 9px; border:1px solid var(--field); border-radius:7px; background:var(--bg); color:var(--ink); resize:vertical; }
 .editform .acts { display:flex; justify-content:flex-end; gap:2px; }
@@ -359,7 +366,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .starbtn { min-width:44px; min-height:44px; }
   .tabs { margin-top:0; }
   .tab { padding:12px 0; }
-  .tabs .right, .msg .raw span, .q .who { display:none; }
+  .tabs .right, .q .who { display:none; }
   .msg { padding:7px 14px; }
   .dock, .composer { margin-left:10px; margin-right:10px; }
   .composer { margin-bottom:calc(10px + env(safe-area-inset-bottom)); }

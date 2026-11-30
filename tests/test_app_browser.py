@@ -116,6 +116,8 @@ class Handler(BaseHTTPRequestHandler):
     page_reads = 0  # page images of a PDF asked for
     push_key = ""  # the server's push key; "" as on an address without push
     posted = []  # the paths the forms were sent to
+    bodies = []  # what was sent with them, as the browser encoded it
+    got = []  # the paths of the pages asked for
     side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
     btw, btw_v, stale_served = [], "", 0  # the side questions of /btw-page and the version its live channel gives ("" for none)
 
@@ -133,6 +135,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        Handler.got.append(path)
         if path == "/app.js":
             return self.answer(200, (SRC / "agent_dashboard" / "app.js").read_bytes(), "text/javascript")
         if path == PATH:
@@ -145,6 +148,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, f'<!doctype html><html><body><div class="app"><div class="main"><h1>{path}</h1></div></div></body></html>'.encode())
         if path == "/tools":
             return self.answer(200, tools_page().encode())
+        if path == "/tools-phone":  # laid out at a phone's own width, the talk in view as on a session page
+            return self.answer(200, tools_page().replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="viewport" content="width=device-width">', 1).replace('class="page-thread"', 'class="page-main"').encode())
+        if path == "/tools-ro":  # the same talk in a session of Slack's: read here only
+            return self.answer(200, tools_page(web=False).encode())
+        if path == "/ctx":
+            return self.answer(200, ctx_page().encode())
+        if path in ("/tools/raw", "/tools-phone/raw") and "m=1" in self.path:  # the menu asks the page's own address: /tools stands for a session here
+            return self.answer(200, RAW.encode(), "text/plain; charset=utf-8")
+        if path in ("/c/general", "/branched", "/ctx-a"):
+            return self.answer(200, session([]).encode())
         if path == "/mobile":  # the dock and the input box exactly as pages.py makes them, a question with long choices waiting
             return self.answer(200, real_dock_page().encode())
         if path in ("/phone-main", "/phone-home", "/phone-inbox"):
@@ -191,6 +204,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         Handler.posted.append(self.path)
+        Handler.bodies.append(body.decode())
+        if self.path.startswith("/ctx-"):  # a session's actions answer as web.py does: back to the session, whose page marks it seen
+            return self.answer(303, Location=self.path.rsplit("/", 1)[0])
+        if self.path.startswith("/c/general/"):
+            return self.answer(303, Location="/ctx")
+        if self.path == "/tools/branch":
+            return self.answer(303, Location="/branched")
         if self.path == "/btw-page/say":  # as web.engine.submit: the side question opens the panel at once, unanswered
             question = re.search(rb"/btw ([^\r\n]*)", body)
             if question:
@@ -211,57 +231,275 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(404)
 
 
-def tools_page():
+RAW = "설명\n\n```\nprint('a < b')\n  들여쓴 줄\n```"
+
+
+def tools_page(web=True, side=None):
     """A session's talk as pages.py draws it: an agent's reply with a code block, and a message of mine that can be edited."""
-    thread = {"url": PATH, "web": True, "steps": {}, "pending": [], "dismissed": []}
+    thread = {"url": PATH, "web": web, "steps": {}, "pending": [], "dismissed": []}
     mine = {"speaker": "사용자", "text": "원래 지시\n둘째 줄", "summary": "원래 지시", "targets": [], "kind": "지시", "time": "2026-11-29 10:00"}
-    reply = {"speaker": "기획자", "text": "설명\n\n```\nprint('a < b')\n  들여쓴 줄\n```", "summary": "설명", "targets": [], "kind": "최종 응답", "time": "2026-11-29 10:01"}
+    reply = {"speaker": "기획자", "text": RAW, "summary": "설명", "targets": [], "kind": "최종 응답", "time": "2026-11-29 10:01"}
     thread["entries"] = [mine, reply]
     talk = "".join(f'<div data-k="m{i}" data-h="h{i}">{pages.message(i, e, thread, full=i == 1)}</div>' for i, e in enumerate(thread["entries"]))
-    return session([]).replace('<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1"></div>', f'<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1">{talk}</div>')
+    return session([], side).replace('<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1"></div>', f'<div class="msgs" id="thread" data-open="" style="overflow-y:auto;flex:1">{talk}</div>')
 
 
-def message_tools(browser, origin):
-    """The icons on the messages: copying a code block, and editing a message of mine in place."""
+def ctx_threads():
+    """Sessions of the sidebar in every state the menu tells apart: plain, working, Slack's (read-only, a favourite)."""
+    row = lambda tid, url, title, status="완료", web=True, starred=False: {"id": tid, "channel": "general", "url": url, "title": title, "status": status, "pending": [],
+                                                                           "starred": starred, "archived": False, "unread": False, "web": web}
+    return [row("a", "/ctx-a", "보통 세션"), row("b", "/ctx-b", "일하는 세션", "진행 중"), row("c", "/ctx-c", "슬랙 세션", web=False, starred=True)]
+
+
+def ctx_page():
+    """The talk of tools_page beside the real sidebar with the sessions of ctx_threads."""
+    return tools_page(side=pages.side(ctx_threads(), ["general", "research"], "general", None))
+
+
+def labels(page):
+    return page.locator(".ctx").last.locator("[role=menuitem]").all_inner_texts()
+
+
+def right_click(page, locator, **kw):
+    box = locator.bounding_box()
+    page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
+    page.mouse.click(box["x"] + 20, box["y"] + box["height"] / 2, button="right", **kw)
+    page.wait_for_timeout(100)
+
+
+def pick(page, label):
+    Handler.posted, Handler.bodies, Handler.got = [], [], []
+    page.locator(".ctx [role=menuitem]", has_text=label).first.click()
+    page.wait_for_timeout(400)
+
+
+def prevented(page, selector, **kw):
+    """Whether app.js takes a right-click on the element: True when the browser's own menu is held back."""
+    return page.evaluate("([s, kw]) => { const el = document.querySelector(s); const ev = new MouseEvent('contextmenu', {bubbles: true, cancelable: true, button: 2, ...kw});"
+                         " el.dispatchEvent(ev); return ev.defaultPrevented; }", [selector, kw])
+
+
+def text_selected(page):
+    return bool(page.evaluate("String(getSelection()).trim()"))
+
+
+def message_menu(browser, origin):
+    """A message's right-click menu holds what its icons did: the original and steps, copying it, a branch, editing a message of mine."""
     context = browser.new_context(viewport={"width": 1200, "height": 700})
     context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
     page = context.new_page()
     page.goto(origin + "/tools")
-    page.mouse.move(0, 0)
     mine, reply = page.locator("#thread .msg").nth(0), page.locator("#thread .msg").nth(1)
-    tools, body = mine.locator(".tools"), mine.locator(".body")
-    shown = lambda: page.evaluate("el => getComputedStyle(el).opacity", tools.element_handle()) == "1"
-    raw = mine.locator("a.raw")
-    box, below, at, text, link = mine.bounding_box(), reply.bounding_box()["y"], tools.bounding_box(), body.bounding_box(), raw.bounding_box()
-    check("the raw-text link sits at the lower left of the message, under its text, shown without a hover", link["y"] >= text["y"] + text["height"] - 1 and abs(link["x"] - text["x"]) < 2 and raw.is_visible())
-    check("the branch and edit icons sit on the same lower line, right after the raw-text link", abs((at["y"] + at["height"] / 2) - (link["y"] + link["height"] / 2)) < 2 and at["x"] > link["x"] + link["width"] - 1)
-    check("the top line no longer holds the raw-text link or the icons", mine.locator(".l1 a.raw, .l1 .tools").count() == 0)
-    check("the icons are hidden until the message is hovered", not shown())
-    mine.hover()
-    page.wait_for_timeout(100)
-    check("hovering the message shows its icons", shown() and mine.locator("button.branch").is_visible() and mine.locator("button.edit").is_visible())
-    check("hovering keeps the message's height and the next message where it was", mine.bounding_box()["height"] == box["height"] and reply.bounding_box()["y"] == below)
-    page.mouse.move(0, 0)
+    check("a message shows no raw-text link and no branch or edit icon", page.locator("#thread a.raw, #thread .tools, #thread button.branch, #thread button.edit, #thread .msg .foot").count() == 0)
     copy = page.locator("pre.code").locator("xpath=..").locator("button.copy")
-    check("a code block has a copy icon with no text", copy.count() == 1 and copy.inner_text().strip() == "" and copy.locator("svg").count() == 1)
     copy.click()
     page.wait_for_timeout(200)
-    check("the copy icon puts the code block's text on the clipboard", page.evaluate("navigator.clipboard.readText()") == "print('a < b')\n  들여쓴 줄")
-    edit, form = page.locator("button.edit"), page.locator("form.editform")
-    check("a message of mine has an edit icon with no text, its form hidden; a reply has none", edit.count() == 1 and edit.inner_text().strip() == "" and not form.is_visible())
-    edit.click()
-    check("the edit icon opens the message in place, holding the original", form.is_visible() and form.locator("textarea").input_value() == "원래 지시\n둘째 줄" and not page.locator(".msg.editing > div > .body").is_visible())
-    room = mine.locator(".foot").bounding_box()["height"]
-    check("while the form is open the branch and edit icons are gone, so a click cannot drop what is being typed; their row keeps its room", not mine.locator("button.branch").is_visible() and not edit.is_visible() and room >= 26)
-    page.locator("form.editform button.cancel").click()
-    check("cancel puts the message back as it was", not form.is_visible() and page.locator(".msg .body").first.is_visible())
-    edit.click()
+    check("the copy icon of a code block still puts its text on the clipboard", page.evaluate("navigator.clipboard.readText()") == "print('a < b')\n  들여쓴 줄")
+    right_click(page, mine.locator(".body"))
+    check("right-clicking a message of mine offers the original, copying it, a branch and editing", labels(page) == ["원문과 과정 보기", "원문 복사", "여기서 분기", "수정"])
+    page.keyboard.press("Escape")
+    check("Escape closes the menu", page.locator(".ctx").count() == 0)
+    right_click(page, reply.locator(".l1"))
+    check("a reply's menu has no editing", labels(page) == ["원문과 과정 보기", "원문 복사", "여기서 분기"])
+    pick(page, "원문 복사")
+    check("copying the original puts the message as written on the clipboard, not its summary", page.evaluate("navigator.clipboard.readText()") == RAW)
+    right_click(page, reply.locator(".l1"))
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    check("the arrow keys move along the menu", page.locator(".ctx [role=menuitem].on").inner_text() == "여기서 분기")
+    page.keyboard.press("ArrowUp")
+    page.evaluate("navigator.clipboard.writeText('')")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    check("Enter runs the item under the arrows", page.evaluate("navigator.clipboard.readText()") == RAW and page.locator(".ctx").count() == 0)
+    right_click(page, reply.locator(".l1"))
+    page.mouse.click(5, 690)
+    check("a click outside closes the menu", page.locator(".ctx").count() == 0)
+    right_click(page, mine.locator(".body"))
+    pick(page, "수정")
+    form = mine.locator("form.editform")
+    check("Edit opens the message in place, holding the original", form.is_visible() and form.locator("textarea").input_value() == "원래 지시\n둘째 줄" and not mine.locator("> div > .body").is_visible())
+    form.locator("button.cancel").click()
+    check("cancel puts the message back as it was", not form.is_visible() and mine.locator(".body").is_visible())
+    right_click(page, mine.locator(".body"))
+    pick(page, "수정")
     form.locator("textarea").fill("고친 지시")
     Handler.posted = []
     form.locator("button.ok").click()
     page.wait_for_function("!document.querySelector('form.editform')?.dataset.busy")
     page.wait_for_timeout(300)
     check("sending the edit posts it to /edit", Handler.posted == [PATH + "/edit"])
+    page.goto(origin + "/tools")
+    right_click(page, page.locator("#thread .msg").nth(0).locator(".body"))
+    pick(page, "여기서 분기")
+    check("Branch here posts the message's index to /branch and opens what the server answers", Handler.posted == ["/tools/branch"] and Handler.bodies == ["index=0"] and page.url.endswith("/branched"))
+    page.goto(origin + "/tools")
+    right_click(page, page.locator("#thread .msg").nth(1).locator(".l1"))
+    pick(page, "원문과 과정 보기")
+    check("View original and steps opens the message in the panel, as the raw-text link did", page.url.endswith("/tools?m=1"))
+    page.goto(origin + "/tools")
+    right_click(page, page.locator("#thread .msg").nth(0).locator(".body"))
+    page.evaluate("(m => m.outerHTML = m.outerHTML)(document.querySelector('#thread [data-k=m0]'))")  # a live update draws the message again
+    pick(page, "수정")
+    check("Edit opens the message drawn after the menu opened", page.locator("#thread form.editform").is_visible())
+    page.goto(origin + "/tools-ro")
+    right_click(page, page.locator("#thread .msg").nth(0).locator(".body"))
+    check("a Slack session's message offers reading and copying only", labels(page) == ["원문과 과정 보기", "원문 복사"])
+    page.keyboard.press("Escape")
+    page.goto(origin + "/tools")
+    check("Shift+right-click leaves the browser's own menu", not prevented(page, "#thread .msg .body", shiftKey=True) and page.locator(".ctx").count() == 0)
+    check("a right-click on a code block leaves the browser's own menu", not prevented(page, "#thread pre.code"))
+    check("a right-click on the input box leaves the browser's own menu", not prevented(page, "form.composer textarea"))
+    check("a right-click on a message is taken by the menu", prevented(page, "#thread .msg .body"))
+    page.keyboard.press("Escape")
+    page.locator("form.composer textarea").focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    check("Tab reaches the messages", page.evaluate("document.activeElement.matches('#thread .msg[data-i]')"))
+    page.locator("#thread .msg").nth(0).focus()
+    page.keyboard.press("Shift+F10")
+    page.wait_for_timeout(100)
+    check("Shift+F10 on a focused message opens its menu, by the message", labels(page) == ["원문과 과정 보기", "원문 복사", "여기서 분기", "수정"]
+          and abs(page.locator(".ctx").bounding_box()["y"] - page.locator("#thread .msg").nth(0).bounding_box()["y"]) < 120)
+    page.keyboard.press("Escape")
+    page.locator("#thread .msg").nth(1).focus()
+    page.keyboard.press("ContextMenu")
+    page.wait_for_timeout(100)
+    check("the menu key on a focused message opens its menu too", labels(page) == ["원문과 과정 보기", "원문 복사", "여기서 분기"])
+    page.keyboard.press("Escape")
+    body = page.locator("#thread .msg").nth(0).locator(".body")
+    body.select_text()
+    right_click(page, body)
+    check("with text selected, a right-click leaves the browser's own menu", page.locator(".ctx").count() == 0)
+    page.keyboard.press("Escape")
+    page.close()
+    context.close()
+
+
+def side_menu(browser, origin):
+    """The sidebar's right-click menus: a topic's, and a session's by its state."""
+    context = browser.new_context(viewport={"width": 1200, "height": 700})
+    context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    page = context.new_page()
+    page.goto(origin + "/ctx")
+    topic = page.locator(".side .topic[data-topic=general]")
+    right_click(page, topic)
+    check("a topic's menu: new session, rename, topic settings", labels(page) == ["새 세션", "이름 바꾸기", "주제 설정"])
+    page.once("dialog", lambda d: d.accept("새 이름"))
+    pick(page, "이름 바꾸기")
+    check("renaming a topic asks the name and posts it to the topic's rename", Handler.posted == ["/c/general/rename"] and Handler.bodies == ["label=%EC%83%88+%EC%9D%B4%EB%A6%84"])
+    right_click(page, page.locator(".side .topic[data-topic=general]"))
+    page.once("dialog", lambda d: d.dismiss())
+    pick(page, "이름 바꾸기")
+    check("cancelling the name posts nothing", Handler.posted == [])
+    right_click(page, page.locator(".side .topic[data-topic=general]"))
+    pick(page, "주제 설정")
+    check("Topic settings opens the topic's settings page", page.url.endswith("/c/general"))
+    page.goto(origin + "/ctx")
+    right_click(page, page.locator(".side .topic[data-topic=research]"))
+    pick(page, "새 세션")
+    check("New session opens the topic with its input box", page.url.endswith("/?topic=research#say"))
+
+    page.goto(origin + "/ctx")
+    plain = page.locator('.side .sub[data-session="a"]')
+    right_click(page, plain)
+    check("a session's menu: new tab, copy link, favourite, rename, move, archive; no stop while it rests",
+          labels(page) == ["새 탭에서 열기", "링크 복사", "즐겨찾기", "제목 바꾸기", "다른 주제로 옮기기", "보관"])
+    pick(page, "링크 복사")
+    check("Copy link puts the session's full address on the clipboard", page.evaluate("navigator.clipboard.readText()") == origin + "/ctx-a")
+    right_click(page, plain)
+    with context.expect_page() as opened:
+        page.locator(".ctx [role=menuitem]", has_text="새 탭에서 열기").click()
+    tab = opened.value
+    tab.wait_for_load_state()
+    check("Open in new tab opens the session in another tab", tab.url == origin + "/ctx-a")
+    tab.close()
+    right_click(page, plain)
+    pick(page, "즐겨찾기")
+    check("Favourite posts on=1 to the session's star", Handler.posted == ["/ctx-a/star"] and Handler.bodies == ["on=1"])
+    check("a menu action does not follow the server to the session's page, so an unread session stays unread", "/ctx-a" not in Handler.got and "/ctx" in Handler.got)
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    page.locator(".ctx [role=menuitem]", has_text="다른 주제로 옮기기").hover()
+    page.wait_for_timeout(100)
+    check("Move opens the other topics as a submenu", page.locator(".ctx").count() == 2 and labels(page) == ["research"])
+    pick(page, "research")
+    check("choosing a topic posts it to the session's move", Handler.posted == ["/ctx-a/move"] and 'name="topic"\r\n\r\nresearch\r\n' in Handler.bodies[0])
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    for key in ("ArrowUp", "ArrowUp", "ArrowRight"):
+        page.keyboard.press(key)
+    check("the submenu opens with the right arrow too, its first topic marked", page.locator(".ctx").count() == 2 and page.locator(".ctx").last.locator(".on").inner_text() == "research")
+    page.keyboard.press("ArrowLeft")
+    check("the left arrow goes back to the menu", page.locator(".ctx").count() == 1)
+    page.keyboard.press("Escape")
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    page.once("dialog", lambda d: d.accept("새 제목"))
+    pick(page, "제목 바꾸기")
+    check("Rename asks the title, filled with the present one, and posts it", Handler.posted == ["/ctx-a/rename"] and Handler.bodies == ["title=%EC%83%88+%EC%A0%9C%EB%AA%A9"])
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    pick(page, "보관")
+    check("Archive posts keep=1 to the session's archive", Handler.posted == ["/ctx-a/archive"] and Handler.bodies == ["keep=1"])
+
+    right_click(page, page.locator('.side .sub[data-session="b"]'))
+    move = page.locator(".ctx [role=menuitem]", has_text="다른 주제로 옮기기")
+    check("a working session's menu ends with Stop, and Move is shown disabled", labels(page)[-1] == "작업 중단" and move.get_attribute("aria-disabled") == "true")
+    move.hover()
+    page.wait_for_timeout(100)
+    check("a disabled Move opens no submenu", page.locator(".ctx").count() == 1)
+    pick(page, "작업 중단")
+    check("Stop posts to the session's stop", Handler.posted == ["/ctx-b/stop"])
+    right_click(page, page.locator('.side .fav[data-session="c"]'))
+    check("a Slack session (read-only) offers new tab, copy link, favourite, rename and archive only", labels(page) == ["새 탭에서 열기", "링크 복사", "즐겨찾기 해제", "제목 바꾸기", "보관"])
+    pick(page, "링크 복사")
+    check("Copy link works for a Slack session too", page.evaluate("navigator.clipboard.readText()") == origin + "/ctx-c")
+    page.keyboard.press("Escape")
+
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    page.evaluate("document.querySelector('.side').outerHTML = document.querySelector('.side').outerHTML")  # a live update draws the sidebar again
+    pick(page, "즐겨찾기")
+    check("the open menu still works after the sidebar was drawn again", Handler.posted == ["/ctx-a/star"])
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    check("the sidebar drawn again still opens the menu", labels(page)[0] == "새 탭에서 열기")
+    page.keyboard.press("Escape")
+    page.locator("#thread .msg").nth(1).locator(".body").select_text()
+    right_click(page, page.locator('.side .sub[data-session="a"]'))
+    check("text selected in the talk leaves a session's menu as it is, the selection kept", labels(page)[:1] == ["새 탭에서 열기"] and text_selected(page))
+    page.close()
+    context.close()
+
+
+def touch(page, selector, kind, dx=0):
+    page.evaluate("""([s, kind, dx]) => { const el = document.querySelector(s), r = el.getBoundingClientRect();
+      const t = new Touch({identifier: 1, target: el, clientX: r.left + 30 + dx, clientY: r.top + 10});
+      el.dispatchEvent(new TouchEvent(kind, {bubbles: true, cancelable: true, touches: kind === 'touchend' ? [] : [t], changedTouches: [t]})); }""", [selector, kind, dx])
+
+
+def phone_press(browser, origin):
+    """A phone has no right-click: a long press on a message opens its menu; a short tap or a swipe does not."""
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.goto(origin + "/tools-phone")
+    msg = "#thread .msg .body"
+    touch(page, msg, "touchstart")
+    page.wait_for_timeout(150)
+    touch(page, msg, "touchend")
+    page.wait_for_timeout(700)
+    check("a short tap on a message opens no menu", page.locator(".ctx").count() == 0)
+    touch(page, msg, "touchstart")
+    touch(page, msg, "touchmove", 40)
+    page.wait_for_timeout(700)
+    touch(page, msg, "touchend")
+    check("a swipe over a message opens no menu", page.locator(".ctx").count() == 0)
+    touch(page, msg, "touchstart")
+    page.wait_for_timeout(700)
+    check("a long press on a message opens its menu", labels(page) == ["원문과 과정 보기", "원문 복사", "여기서 분기", "수정"])
+    touch(page, msg, "touchend")
+    check("lifting the finger leaves the menu open", page.locator(".ctx").count() == 1)
+    rows = page.locator(".ctx [role=menuitem]")
+    check("on a phone each item is a 44px target, the menu on screen",
+          all(rows.nth(i).bounding_box()["height"] >= 43.9 for i in range(rows.count())) and page.locator(".ctx").bounding_box()["x"] + page.locator(".ctx").bounding_box()["width"] <= 390)
+    pick(page, "수정")
+    check("the long-press menu edits a message of mine", page.locator("#thread form.editform").first.is_visible())
     page.close()
     context.close()
 
@@ -870,7 +1108,9 @@ def main():
         phone(browser, origin)
         drafts(browser, origin)
         folds(browser, origin)
-        message_tools(browser, origin)
+        message_menu(browser, origin)
+        side_menu(browser, origin)
+        phone_press(browser, origin)
         btw_panel(browser, origin)
         browser.close()
     stalled_view()

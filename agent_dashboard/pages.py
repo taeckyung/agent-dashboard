@@ -18,7 +18,7 @@ from . import auth
 from .i18n import html_lang, js_words, t as tr
 from . import mdhtml
 from .activity import QUESTION, one_line, typed
-from .board import DONE, OLD_DAYS, RECORD, STALLED, USER, WAITING, app_badge, final_reply, is_reply, reply_key
+from .board import DONE, OLD_DAYS, RECORD, RUNNING, STALLED, USER, WAITING, app_badge, final_reply, is_reply, reply_key
 from .flowchart import flow_list, flow_svg
 from . import store
 from .store import base
@@ -128,7 +128,7 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
         shut = name != chosen
         rows.append(
             f'<div class="tg{" shut" if shut else ""}" data-topic="{esc(name)}" data-shut="{int(shut)}">'
-            f'<div class="it topic{" unread" if need else " fresh" if new else ""}{on}" draggable="true" data-topic="{esc(name)}">'
+            f'<div class="it topic{" unread" if need else " fresh" if new else ""}{on}" draggable="true" data-topic="{esc(name)}" data-label="{esc(label(name))}">'
             f'<button class="fold" type="button" aria-expanded="{str(not shut).lower()}" title="{tr("세션 목록 접기/펴기")}"></button>'
             f'<a class="nm" href="/?topic={quote(name)}" draggable="false"><span class="hash">#</span>{esc(label(name))}</a>'
             f'{more}{f"<span class=badge>{need}</span>" if need else ""}</div><div class="subs">{"".join(subs)}</div></div>'
@@ -152,7 +152,9 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
 def session_item(thread, current=None):
     need = thread["status"] == WAITING
     kind = " on" if thread["id"] == current else " unread" if need else " fresh" if thread.get("unread") else " done" if thread["status"] == DONE else ""
-    drag = f' draggable="true" data-session="{esc(thread["id"])}"'
+    drag = f' draggable="true" data-session="{esc(thread["id"])}" data-topic="{esc(thread["channel"])}" data-title="{esc(thread["title"])}"'
+    flags = {"star": thread["starred"], "kept": thread["archived"], "busy": thread["status"] == RUNNING and thread.get("web"), "ro": not thread.get("web")}
+    drag += "".join(f' data-{key}="1"' for key, on in flags.items() if on)  # what the right-click menu offers (app.js)
     star = '<span class="star">★</span>' if thread["starred"] else ""
     return f'<a class="it sub{kind}" href="{esc(thread["url"])}"{drag}><span class="nm">{esc(thread["title"])}</span>{star}{"<span class=dotq></span>" if need else ""}</a>'
 
@@ -419,39 +421,29 @@ def svg(paths):
     return f'<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths}</svg>'
 
 
-BRANCH_ICON = svg('<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10"/><path d="M18 9a6 6 0 0 1-6 6H6"/>')
-EDIT_ICON = svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>')
 OK_ICON, CANCEL_ICON = svg('<path d="M20 6 9 17l-5-5"/>'), svg('<path d="M18 6 6 18M6 6l12 12"/>')
 
 
-def message_tools(index, entry, thread):
-    """Icons of one message of a session started here: a branch from it, and for a message of mine, editing it in place.
+def edit_form(index, entry, thread):
+    """For a message of mine in a session started here: the form that edits it in place, opened by the right-click menu (app.js).
 
-    The edit form holds the original and stays hidden until app.js opens it. Sending it drops everything after the message.
+    The form holds the original and stays hidden until then. Sending it drops everything after the message.
     """
-    if not thread.get("web"):
-        return "", ""
+    if not thread.get("web") or entry["speaker"] != USER:
+        return ""
     url, at = esc(thread["url"]), f'<input type="hidden" name="index" value="{index}">'
-    tools = f'<form class="tool" method="post" action="{url}/branch">{at}<button class="icon branch" title="{tr("여기서 분기: 이 메시지까지 복사한 새 세션")}" aria-label="{tr("이 메시지에서 분기")}">{BRANCH_ICON}</button></form>'
-    if entry["speaker"] != USER:
-        return f'<span class="tools">{tools}</span>', ""
-    tools += f'<button class="icon edit" type="button" title="{tr("수정: 보내면 이 메시지 뒤의 대화는 지워짐")}" aria-label="{tr("메시지 수정")}">{EDIT_ICON}</button>'
-    form = (
+    return (
         f'<form class="editform" method="post" action="{url}/edit" hidden>{at}<input type="hidden" name="was" value="{digest(entry["text"])}"><textarea name="text" rows="3" required>{esc(typed(entry["text"]))}</textarea>'
         f'<div class="acts"><button class="icon cancel" type="button" title="{tr("취소")}" aria-label="{tr("수정 취소")}">{CANCEL_ICON}</button>'
         f'<button class="icon ok" title="{tr("수정해서 다시 진행")}" aria-label="{tr("수정해서 다시 진행")}">{OK_ICON}</button></div></form>'
     )
-    return f'<span class="tools">{tools}</span>', form
 
 
 def message(index, entry, thread, opened=None, files=(), full=False):
-    """One log entry as a line to read. The original and the steps open in the panel. full: the original is shown in place of the line."""
-    steps, size = thread["steps"].get(index, ()), len(re.sub(r"\s", "", entry["text"]))
+    """One log entry as a line to read. The original and the steps open in the panel, from the right-click menu (app.js). full: the original is shown in place of the line."""
     asks = sum(1 for item in thread["pending"] if item.get("key", "").split(":")[0] == str(index))
     to = f'<span class="to">→ {esc(", ".join(entry["targets"]))}</span>' if entry["targets"] else ""
     mark = f'<span class="qmark">{tr("질문")} {asks}</span>' if asks else ""
-    raw = f'{tr("원문")} {size:,}{tr("자")}' + (f" {tr('· 과정')} {len(steps)}" if steps else "")
-    more = f'<a class="raw" href="{esc(thread["url"])}?m={index}">{raw} ›</a>' if (entry["text"].strip() != entry["summary"] and not full) or steps else ""
     closed = "".join(
         f'<div class="closed"><s>{esc(item["question"])}</s><span>{tr("닫음")}</span><form method="post" action="{esc(thread["url"])}/reopen">'
         f'<input type="hidden" name="answers" value="{esc(item["key"])}"><button class="btn txt">{tr("되돌리기")}</button></form></div>'
@@ -461,11 +453,10 @@ def message(index, entry, thread, opened=None, files=(), full=False):
     kind = f"{RECORD} · " if entry["kind"] == RECORD else ""
     made = thread.get("digests", {}).get(reply_key(entry["text"])) if not full and is_reply(entry) else None  # the digest of an earlier reply, once made
     body = f'<div class="body md">{render_md(entry["text"])}</div>' if full else f'<div class="body sum">{esc(kind + made)}</div>' if made else f'<div class="body">{esc(kind + entry["summary"])}</div>'
-    tools, editing = message_tools(index, entry, thread)
-    foot = f'<div class="foot">{more}{tools}</div>' if more or tools else ""  # lower left: the raw text, then the icons shown on hover
+    web = ' data-web="1"' if thread.get("web") else ""  # branching and editing are offered only where the session goes on here
     return (
-        f'<div class="msg{quiet}{" sel" if opened == index else ""}">{avatar(entry["speaker"])}<div><div class="l1"><span class="nm">{esc(shown(entry["speaker"]))}</span>'
-        f'<span class="tm">{esc(entry["time"][11:])}</span>{to}{mark}</div>{body}{editing}{file_chips(thread, files_of_entry(thread, index, files))}{closed}{foot}</div></div>'
+        f'<div class="msg{quiet}{" sel" if opened == index else ""}" data-i="{index}"{web} tabindex="0">{avatar(entry["speaker"])}<div><div class="l1"><span class="nm">{esc(shown(entry["speaker"]))}</span>'
+        f'<span class="tm">{esc(entry["time"][11:])}</span>{to}{mark}</div>{body}{edit_form(index, entry, thread)}{file_chips(thread, files_of_entry(thread, index, files))}{closed}</div></div>'
     )
 
 

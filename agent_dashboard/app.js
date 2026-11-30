@@ -46,6 +46,7 @@
     const app = doc.querySelector(".app");
     if (!app) return false;
     keepDrafts();
+    closeMenu();
     const theirs = doc.querySelector("script[data-v]")?.dataset.v;
     if (theirs && MINE && theirs !== MINE) { location.href = url; return true; }  // the page needs the app.js the server has now: load it whole
     const side = $(".side")?.scrollTop || 0;
@@ -198,7 +199,7 @@
       await new Promise(done => setTimeout(done, 2000));
       if (signal.aborted || document.hidden || document.activeElement?.matches("input, textarea, select")) continue;
       if ($(".app input[type=radio]:checked")) continue;  // an answer picked and not sent yet: the page from the server has none
-      if (hearing || unsent()) continue;  // dictation running or files picked: a swap would stop or lose them
+      if (hearing || unsent() || ctx) continue;  // dictation running, files picked or a right-click menu open: a swap would stop or lose them
       try {
         const html = await (await fetch(location.href, { signal })).text();
         const main = new DOMParser().parseFromString(html, "text/html").querySelector(".app");
@@ -399,12 +400,8 @@
     if (!over || !(dragged || moving)) return;
     e.preventDefault();
     const data = new FormData();
-    if (moving) {
-      data.append("topic", over.dataset.topic);
-      const here = location.pathname === moving, res = await fetch(moving + "/move", { method: "POST", body: data });
-      const text = await res.text();
-      if (!res.ok) toast(text.slice(0, 200)); else if (here) swap(text, res.url, true); else go(location.href, false);
-    } else if (over.dataset.topic !== dragged) {
+    if (moving) await moveSession(moving, over.dataset.topic);
+    else if (over.dataset.topic !== dragged) {
       const names = [...document.querySelectorAll(".side .topic")].map(t => t.dataset.topic).filter(name => name !== dragged);
       names.splice(names.indexOf(over.dataset.topic) + (over.classList.contains("over-bottom") ? 1 : 0), 0, dragged);
       names.forEach(name => data.append("topic", name));
@@ -414,6 +411,15 @@
     dragged = moving = null;
     clear();
   });
+
+  // A session (its address) moved to another topic: dropped on it in the sidebar, or chosen in its right-click menu.
+  async function moveSession(path, topic) {
+    const data = new FormData();
+    data.append("topic", topic);
+    const here = location.pathname === path, res = await fetch(path + "/move", { method: "POST", body: data });
+    const text = await res.text();
+    if (!res.ok) toast(text.slice(0, 200)); else if (here) swap(text, res.url, true); else go(location.href, false);
+  }
 
   // The edge between the talk and the panel is dragged to set the panel's width. The width is kept in this browser.
   const SIDE = 264, TALK_MIN = 360, PANE_MIN = 320, KEPT = "pane-width";
@@ -577,16 +583,194 @@
     } catch { toast(tr("copy_failed")); }
   });
 
-  // The edit icon of a message of mine: its form opens in place of the text; cancel closes it with the original back.
-  document.addEventListener("click", e => {
-    const button = e.target.closest?.(".msg .icon.edit, .editform .icon.cancel");
-    if (!button) return;
-    const msg = button.closest(".msg"), form = msg.querySelector("form.editform"), open = button.matches(".edit");
+  // The edit form of a message of mine, opened from its menu in place of the text; cancel closes it with the original back.
+  function editing(msg, open) {
+    const form = msg.querySelector("form.editform");
     form.reset();
     form.hidden = !open;
     msg.classList.toggle("editing", open);
     if (open) $("textarea", form).focus();
+  }
+  document.addEventListener("click", e => {
+    const button = e.target.closest?.(".editform .icon.cancel");
+    if (button) editing(button.closest(".msg"), false);
   });
+
+  // Right-click menus on a topic and a session of the sidebar and on a message of the talk: what their buttons and settings pages do, gathered.
+  // The browser's own menu stays over selected text, links and code in a message, input boxes, and with Shift.
+  // A phone opens a message's menu with a long press; a topic and a session keep their long press for dragging.
+  // Items: {label, run} or {label, sub: [items]}; off: shown, not usable; "-" a line between groups.
+  let ctx = null;  // the open menu: one level per box, a submenu above its menu
+  const LONG_PRESS = 450;  // ms: before Android's own long press
+  const settle = async (path, fields) => {  // an action posted: the page drawn again, or why the server refused
+    const res = await fetch(path, { method: "POST", body: new URLSearchParams(fields), redirect: "manual" });  // the 303 not followed: the session's page would mark it seen
+    if (res.ok || res.type === "opaqueredirect") go(location.href, false); else toast((await res.text()).slice(0, 200));
+  };
+  const ask = (label, value, act) => { const answer = prompt(label, value || ""); if (answer !== null) act(answer); };
+  const copied = promise => promise.then(() => toast(tr("copied"), 1500), () => toast(tr("copy_failed")));
+
+  function topicItems(row) {
+    const name = row.dataset.topic, page = "/c/" + encodeURIComponent(name);
+    return [
+      { label: tr("ctx_new_session"), run: () => go(`/?topic=${encodeURIComponent(name)}#say`) },
+      { label: tr("ctx_rename"), run: () => ask(tr("ctx_rename"), row.dataset.label, label => settle(page + "/rename", { label })) },
+      { label: tr("ctx_topic_settings"), run: () => go(page) },
+    ];
+  }
+
+  function sessionItems(item) {
+    const d = item.dataset, path = new URL(item.getAttribute("href"), location.href).pathname, address = location.origin + path;
+    const star = { label: tr(d.star ? "ctx_unstar" : "ctx_star"), run: () => settle(path + "/star", { on: d.star ? "" : "1" }) };
+    const title = { label: tr("ctx_rename_session"), run: () => ask(tr("ctx_rename_session"), d.title, text => settle(path + "/rename", { title: text })) };
+    const keep = { label: tr(d.kept ? "ctx_unkeep" : "ctx_keep"), run: () => settle(path + "/archive", { keep: d.kept ? "" : "1" }) };
+    const open = [{ label: tr("ctx_open_tab"), run: () => window.open(address, "_blank", "noopener") }, { label: tr("ctx_copy_link"), run: () => copied(copyText(address)) }, "-"];
+    if (d.ro) return [...open, star, title, keep];  // a session still on Slack's side: only what this workplace keeps for it
+    const topics = [...document.querySelectorAll(".side .topic")].filter(t => t.dataset.topic !== d.topic).map(t => ({ label: t.dataset.label, run: () => moveSession(path, t.dataset.topic) }));
+    return [
+      ...open, star, title,
+      ...(topics.length ? [{ label: tr("ctx_move"), sub: topics, off: !!d.busy }] : []),  // the server refuses to move a working session
+      keep,
+      ...(d.busy ? ["-", { label: tr("ctx_stop"), run: () => settle(path + "/stop") }] : []),
+    ];
+  }
+
+  function messageItems(msg) {
+    const path = location.pathname, index = msg.dataset.i;
+    let text = null;  // fetched as the menu opens: the copy then runs inside the click, as Safari's clipboard wants
+    const raw = fetch(`${path}/raw?m=${index}`).then(res => (res.ok ? res.text() : Promise.reject(new Error(res.status))));
+    raw.then(got => { text = got; }, () => {});
+    const branch = async () => {
+      const res = await send(path + "/branch", { index }), html = await res.text();
+      if (!res.ok || !swap(html, res.url, true, false)) toast(res.ok ? tr("swap_failed") : html.slice(0, 200));
+    };
+    return [
+      { label: tr("ctx_view_raw"), run: () => go(`${path}?m=${index}`) },
+      { label: tr("ctx_copy_raw"), run: () => copied(text !== null ? copyText(text) : raw.then(copyText)) },
+      ...(msg.dataset.web ? [{ label: tr("ctx_branch"), run: branch }] : []),
+      ...(msg.querySelector("form.editform") ? [{ label: tr("ctx_edit"), run: () => editing(document.querySelector(`#thread .msg[data-i="${index}"]`) || msg, true) }] : []),
+    ];
+  }
+
+  function menuFor(target) {
+    const topic = target.closest?.(".side .topic"), session = target.closest?.(".side .sub[data-session]"), msg = target.closest?.("#thread .msg[data-i]");
+    return topic ? topicItems(topic) : session ? sessionItems(session) : msg ? messageItems(msg) : null;
+  }
+
+  const closeMenu = () => { ctx?.forEach(level => level.box.remove()); ctx = null; };
+  const usable = level => level.items.flatMap((item, i) => (item !== "-" && !item.off ? [i] : []));
+  const mark = (level, i) => { level.at = i; level.rows.forEach((row, n) => row?.classList.toggle("on", n === i)); };
+  const trim = level => { while (ctx.at(-1) !== level) ctx.pop().box.remove(); };
+  function drawLevel(items, x, y) {
+    const box = document.createElement("div"), level = { box, items, at: -1, rows: [] };
+    box.className = "ctx";
+    box.setAttribute("role", "menu");
+    items.forEach((item, i) => {
+      if (item === "-") { level.rows.push(null); return box.append(document.createElement("hr")); }
+      const row = document.createElement("div");
+      row.setAttribute("role", "menuitem");
+      row.textContent = item.label;
+      if (item.sub) { row.classList.add("has-sub"); row.setAttribute("aria-haspopup", "menu"); }
+      if (item.off) row.setAttribute("aria-disabled", "true");
+      row.addEventListener("pointerenter", e => {
+        if (e.pointerType !== "mouse" || !ctx?.includes(level)) return;
+        mark(level, item.off ? -1 : i);
+        if (item.sub && !item.off) { if (ctx.at(-1) === level || ctx[ctx.indexOf(level) + 1]?.owner !== i) openSub(level, i); } else trim(level);
+      });
+      row.addEventListener("click", e => { e.stopPropagation(); choose(level, i); });
+      level.rows.push(row);
+      box.append(row);
+    });
+    document.body.append(box);
+    box.style.left = Math.max(4, Math.min(x, innerWidth - box.offsetWidth - 4)) + "px";  // kept on screen
+    box.style.top = Math.max(4, Math.min(y, innerHeight - box.offsetHeight - 4)) + "px";
+    return level;
+  }
+  function openSub(level, i) {
+    trim(level);
+    const at = level.rows[i].getBoundingClientRect(), sub = drawLevel(level.items[i].sub, at.right - 2, at.top - 5);
+    if (at.right + sub.box.offsetWidth > innerWidth) sub.box.style.left = Math.max(4, at.left - sub.box.offsetWidth + 2) + "px";  // no room at the right: at the left
+    sub.owner = i;
+    ctx.push(sub);
+    return sub;
+  }
+  function choose(level, i) {
+    const item = level.items[i];
+    if (!item || item === "-" || item.off) return;
+    if (item.sub) return mark(openSub(level, i), usable(ctx.at(-1))[0]);
+    closeMenu();
+    item.run();
+  }
+  function openMenu(items, x, y) {
+    closeMenu();
+    ctx = [];
+    ctx.push(drawLevel(items, x, y));
+  }
+
+  document.addEventListener("keydown", e => {  // before the other handlers: Escape shuts the menu only, arrows do not reach a box below
+    if (!ctx) return;
+    const level = ctx.at(-1), list = usable(level), now = list.indexOf(level.at), item = level.items[level.at];
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const down = e.key === "ArrowDown";
+      mark(level, list[now < 0 ? (down ? 0 : list.length - 1) : (now + (down ? 1 : list.length - 1)) % list.length]);
+    } else if (e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && item?.sub)) {
+      if (level.at >= 0) choose(level, level.at);
+    } else if ((e.key === "ArrowLeft" || e.key === "Escape") && ctx.length > 1) ctx.pop().box.remove();
+    else if (e.key === "Escape") closeMenu();
+    else if (e.key === "Tab") return closeMenu();
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  document.addEventListener("pointerdown", e => { if (ctx && !e.target.closest?.(".ctx")) closeMenu(); }, true);
+  addEventListener("blur", closeMenu);
+  addEventListener("resize", closeMenu);
+
+  // A right-click on selected text, as the selection was before the right button went down: a Mac selects the word under the pointer itself, which must not count.
+  let selectedBefore = false;
+  const onSelection = (x, y) => !!String(getSelection()).trim() && [...getSelection().getRangeAt(0).getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+  document.addEventListener("mousedown", e => { if (e.button === 2) selectedBefore = onSelection(e.clientX, e.clientY); }, true);
+  const ownMenu = e => e.target.closest?.("input, textarea, select, [contenteditable], pre, code, .msg a");  // where the browser's menu is the one wanted
+  let press = null;  // a finger held on a message: {x, y, timer, fired}
+  document.addEventListener("contextmenu", e => {
+    if (press) {  // Android's own long press: the menu is ours
+      e.preventDefault();
+      clearTimeout(press.timer);
+      if (!press.fired) firePress();
+      return;
+    }
+    const selected = e.button === 2 ? selectedBefore : !!String(getSelection()).trim() && getSelection().containsNode(e.target, true);
+    const items = !(e.shiftKey && e.button === 2) && !selected && !ownMenu(e) && menuFor(e.target);  // Shift+F10 is the menu key, not Shift+right-click
+    if (!items) return closeMenu();
+    e.preventDefault();
+    const at = e.clientX || e.clientY ? { left: e.clientX, top: e.clientY } : e.target.getBoundingClientRect();  // the menu key gives no pointer
+    openMenu(items, at.left, at.top);
+  });
+
+  function firePress() {
+    press.fired = true;
+    getSelection().removeAllRanges();
+    openMenu(messageItems(press.msg), press.x, press.y);
+  }
+  document.addEventListener("touchstart", e => {
+    if (press) clearTimeout(press.timer);
+    press = null;
+    const msg = e.touches.length === 1 && e.target.closest?.("#thread .msg[data-i]");
+    if (!msg || ownMenu(e) || e.target.closest("button")) return;
+    press = { msg, x: e.touches[0].clientX, y: e.touches[0].clientY };
+    press.timer = setTimeout(firePress, LONG_PRESS);
+  }, { passive: true });
+  document.addEventListener("touchmove", e => {
+    const finger = e.touches[0];
+    if (press && !press.fired && Math.hypot(finger.clientX - press.x, finger.clientY - press.y) > 10) { clearTimeout(press.timer); press = null; }  // a scroll, not a press
+  }, { passive: true });
+  const lift = e => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    if (press.fired && e.cancelable) e.preventDefault();  // the lifted finger would click the item that opened under it
+    press = null;
+  };
+  document.addEventListener("touchend", lift);
+  document.addEventListener("touchcancel", lift);
 
   // The app icon shows the server's state: the number of sessions waiting for the user, a dot when all work is done and a reply is not yet seen, else nothing.
   function showBadge() {

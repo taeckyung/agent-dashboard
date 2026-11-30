@@ -528,7 +528,12 @@ async def pages():
     check("text from the logs is escaped once", "<script>alert" not in body and "&lt;script&gt;alert(1)" in body and "&amp;amp;" not in (await get("/?topic=" + quote("연구")))[1])
     url = "/t/" + quote("연구") + "/2026-11-27_100.1"
     code, body, _ = await get(url)
-    check("session page: one line per message, original folded, the question in a box", code == 200 and len(re.findall(r'class="msg[ "]', body)) == 4 and 'class="pane"' not in body and '<span class="t">0단계 실험을 시작할까요?</span>' in body and f'href="{url}?m=2">원문' in body)
+    check("session page: one line per message, original folded, the question in a box", code == 200 and len(re.findall(r'class="msg[ "]', body)) == 4 and 'class="pane"' not in body and '<span class="t">0단계 실험을 시작할까요?</span>' in body)
+    check("a message carries its index for the right-click menu, with no raw-text link under it", 'class="msg" data-i="2"' in body and 'class="raw"' not in body and f'href="{url}?m=2"' not in body)
+    code, raw, _ = await get(url + "/raw?m=2")
+    check("the raw route gives a message's original, character for character, as plain text", code == 200 and raw == by()["100.1"]["entries"][2]["text"] and "**시작할까요?**" in raw)
+    missing = [(await get(url + f"/raw?m={m}"))[0] for m in ("9", "-1", "x", "")]
+    check("the raw route refuses a message that is not there", missing == [404] * 4)
     opened = (await get(url + "?m=2"))[1]
     check("a message opens in the panel in full, the talk staying beside it", 'class="app panel"' in opened and '<div class="md"><div class="h h2">결론</div>' in opened and "<b>시작할까요?</b>" in opened and 'class="msg sel"' in opened and len(re.findall(r'class="msg[ "]', opened)) == 4)
     check("the panel has an edge to drag, and its width is a setting the browser can change", '<div class="pane"><div class="grip"' in opened and "var(--pane, 420px)" in opened and "pane-width" in (await get("/app.js"))[1])
@@ -788,7 +793,7 @@ async def steps_and_files():
     t, body, opened = by()[thread], (await get(url))[1], (await get(url + "?m=1"))[1]
     steps = t["steps"].get(1, [])
     check("thoughts and tool calls of the turn are kept with the reply, results attached", [s["type"] for s in steps] == ["thought", "tool"] and steps[1]["name"] == "Read" and steps[1]["result"] == "파일 내용 <b>")
-    check("the steps are folded under the reply, escaped; a subagent's calls are left out", "· 과정 2 ›" in body and "먼저 파일을 본다" not in body and "<b>생각</b> 먼저 파일을 본다" in opened and "파일 내용 &lt;b&gt;" in opened and "Grep" not in opened)
+    check("the steps are folded under the reply, escaped; a subagent's calls are left out", "먼저 파일을 본다" not in body and "<b>생각</b> 먼저 파일을 본다" in opened and "파일 내용 &lt;b&gt;" in opened and "Grep" not in opened)
     files = engine.view(thread)["files"]
     check("uploads from allowed folders are registered, others refused", [f["name"] for f in files] == ["그림.png", "page.html", "노트.md", "표.csv", "deck.pptx"] and "업로드 거부" in body and "산출물 등록 거부" in body and "id.key" in body)
     check("each file knows its kind and the reply it came with; no extra note is written for it", [f["kind"] for f in files] == ["이미지", "HTML", "Markdown", "텍스트", "파일"] and {f["entry"] for f in files} == {1} and not any(e["summary"].startswith("산출물:") for e in t["entries"]))
@@ -816,7 +821,7 @@ async def steps_and_files():
     engine.G["files"][thread].append(str(ROOT / "work" / "default" / "그림.png"))
     store.record("general", thread, "봇", "산출물: 그림.png", "알림")
     old = (await get(url))[1]
-    check("files registered before replies were kept go under the note that names them", f'href="{url}?f=5"' in re.search(r'<div data-k="m\d+" data-h="[^"]+"><div class="msg rec">.*?산출물: 그림.png.*?$', old.split('<div id="working"')[0], re.S).group(0))
+    check("files registered before replies were kept go under the note that names them", f'href="{url}?f=5"' in re.search(r'<div data-k="m\d+" data-h="[^"]+"><div class="msg rec"[^>]*>.*?산출물: 그림.png.*?$', old.split('<div id="working"')[0], re.S).group(0))
     code, data, headers = await asyncio.to_thread(fetch, url + "/file/0")
     check("a picture is served to be shown", code == 200 and data == b"\x89PNG fake" and headers["Content-Type"] == "image/png" and "Content-Disposition" not in headers)
     code, data, headers = await asyncio.to_thread(fetch, url + "/file/1")
@@ -1256,7 +1261,7 @@ async def branching():
     before, log = by()[thread], next((ROOT / "logs" / "general").glob(f"*_{thread}.md"))
     kept = log.read_text(encoding="utf-8")
     page = (await get(url))[1]
-    check("every message of a session has a branch icon, with no text", page.count(f'action="{url}/branch"') == len(before["entries"]) == 5 and re.search(r'<button class="icon branch"[^>]*>\s*<svg', page))
+    check("every message of a session can be branched from its menu, with no branch icon on it", page.count('data-web="1"') == len(before["entries"]) == 5 and f'action="{url}/branch"' not in page and "icon branch" not in page)
     code, _, where = await post(url + "/branch", {"index": "2"})
     new = where.rsplit("_", 1)[1] if where else ""
     branched = by().get(new)
@@ -1285,7 +1290,7 @@ async def editing():
     before = by()[thread]
     check("the talk to edit is as expected", [e["speaker"] for e in before["entries"]] == ["사용자", "기획자", "연구원", "사용자", "기획자"] and engine.view(thread)["files"])
     page = (await get(url))[1]
-    check("only messages of mine have an edit icon, with no text, and a hidden form holding the original", page.count(f'action="{url}/edit"') == 2 and re.search(r'<button class="icon edit"[^>]*>\s*<svg', page) and "WRITES NEEDUSER 지워질 지시 SECRETWORD</textarea>" in page)
+    check("only messages of mine have a hidden edit form holding the original, opened from the menu; no edit icon", page.count(f'action="{url}/edit"') == 2 and "icon edit" not in page and "WRITES NEEDUSER 지워질 지시 SECRETWORD</textarea>" in page)
     old = {c["sid"] for c in calls() if "고칠 세션" in c["prompt"]}
     code, _, where = await post(url + "/edit", {"index": "3", "text": "고친 지시", "was": was(thread, 3)})
     await until(idle)

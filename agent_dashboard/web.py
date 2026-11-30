@@ -42,7 +42,7 @@ PORT = int(CFG.get("board_port", 8787))
 MAX_BODY = 64 * 1024 * 1024  # bytes of one posted form, attachments included
 OPEN_BODY = 64 * 1024  # bytes of a form posted without a session: the login and the first setup
 CHUNK = 64 * 1024  # bytes read at a time from a body that is dropped
-THREAD_PATH = re.compile(r"/t/([^/]+)/([^/]+)(/live|/flow|/say|/stop|/act|/set|/compact|/rename|/archive|/dismiss|/reopen|/star|/move|/branch|/edit|/btw-close|/file/\d+(?:/page/\d+)?)?")
+THREAD_PATH = re.compile(r"/t/([^/]+)/([^/]+)(/live|/flow|/say|/stop|/act|/set|/compact|/rename|/archive|/dismiss|/reopen|/star|/move|/branch|/edit|/btw-close|/raw|/file/\d+(?:/page/\d+)?)?")
 TOPIC_PATH = re.compile(r"/c/([^/]+)(/delete|/rename|/shift)?")
 INLINE = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")  # shown in the browser; the rest is downloaded
 CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; manifest-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
@@ -344,6 +344,10 @@ class Handler(BaseHTTPRequestHandler):
             page = pages.render_session(found, self.threads(), engine.topics(), view, one("tab", "talk"), MODELS, EFFORTS, one("answer") or None, opened, shown, text)
             self.digest(found)
             return self.send(200, page)
+        if action == "/raw":  # a message's original as written, for the menu's copy (app.js)
+            if opened is None or opened >= len(found["entries"]):
+                return self.send(404, "not found")
+            return self.send(200, found["entries"][opened]["text"], "text/plain; charset=utf-8")
         if action == "/flow":
             return self.send(200, json.dumps(board.flow(found), ensure_ascii=False), "application/json; charset=utf-8")
         if "/page/" in action:
