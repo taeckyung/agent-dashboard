@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import approvals
 from . import artifacts
+from . import board
 from . import engine as core
 from . import runner
 from . import redact
@@ -48,6 +49,7 @@ G.setdefault("threads", {})  # thread id -> topic, for the sessions started here
 G.setdefault("files", {})  # thread id -> files the agents uploaded: {"path", "entry": index of the reply it came with}
 G.setdefault("titles", {})  # thread id -> title the user gave
 G.setdefault("auto_titles", {})  # thread id -> title the cheap model gave from the first message; one the user gave wins
+G.setdefault("digests", {})  # thread id -> {board.reply_key of a reply: its digest}; the replies before the last are shown by these
 G.setdefault("names", {})  # topic (its log folder) -> the name it is shown by, when the user renamed it
 G.setdefault("order", [])  # topic names in the order the user dragged them into
 G.setdefault("imported", {})  # thread id -> length of its transcript when it was brought in from the Slack bot
@@ -69,6 +71,9 @@ CARDS: dict[str, dict] = {}  # message ts -> a question, plan or permission requ
 ALLOWED: set[str] = set()  # runs the user allowed every tool for
 TASKS: set[asyncio.Task] = set()
 NAMING: set[asyncio.Task] = set()  # title calls of new sessions; kept apart from the turns
+DIGESTING: dict[tuple, asyncio.Task] = {}  # (thread, reply key) -> its running digest call
+UNDIGESTED: set[tuple] = set()  # (thread, reply key) whose digest call failed: the first line stays, no new call until a restart
+DIGEST_SLOTS = asyncio.Semaphore(2)  # an old session looked at for the first time asks for many digests at once
 TURN = contextvars.ContextVar("turn", default=None)  # (topic, thread, agent) of the turn this task runs
 COMMAND = contextvars.ContextVar("command", default=False)  # this task runs a "/" command of the workplace: its answers are notes, not transcript
 NOTES: dict[str, list] = {}  # thread -> (time, text, entries before it) of the last answers to commands; shown, never fed to the agents
@@ -308,6 +313,33 @@ def recorded(channel_name, thread, speaker, text, kind=None):
             if isinstance(item, dict) and item.get("agent") == speaker and item["entry"] is None:
                 item["entry"] = index
     record(channel_name, thread, speaker, text, kind)
+    if speaker not in (USER, "봇"):  # made now, so it is there once the next reply comes; read back as the board reads it, so the keys agree
+        entry = board.classify(board.parse(log_path(channel_name, thread).read_text(encoding="utf-8"))[-1])
+        if board.is_reply(entry):
+            digest_replies(thread, [entry["text"]])
+
+
+def digest_replies(thread, texts):
+    """Ask the cheap model for the digests of these replies, beside the turns. Runs on the event loop."""
+    for text in texts:
+        key = board.reply_key(text)
+        if key in G["digests"].get(thread, {}) or (thread, key) in DIGESTING or (thread, key) in UNDIGESTED:
+            continue
+        DIGESTING[(thread, key)] = asyncio.create_task(make_digest(thread, key, text))
+
+
+async def make_digest(thread, key, text):
+    """One reply's digest, kept with the web state. A failed call leaves the reply's first line."""
+    try:
+        async with DIGEST_SLOTS:
+            made = await summary.reply(text)
+    finally:
+        DIGESTING.pop((thread, key), None)
+    if not made:
+        UNDIGESTED.add((thread, key))
+        return
+    G["digests"].setdefault(thread, {})[key] = made
+    save_state()
 
 
 async def decide(client, request, render, look=None, noted=None):
@@ -681,6 +713,7 @@ async def delete_topic(name):
     for thread in [key for key, topic in G["threads"].items() if topic == name]:
         del G["threads"][thread]
         G["files"].pop(thread, None)
+        G["digests"].pop(thread, None)
     STATE["channels"].pop(name, None)
     STATE["cwd"].pop(name, None)
     G["names"].pop(name, None)
@@ -707,7 +740,7 @@ def meta():
     closed = {thread: set(keys) for thread, keys in list(G["closed"].items())}
     targeted = {thread: set(indexes) for thread, indexes in list(G["targeted"].items())}
     dismissed = {thread: set(keys) for thread, keys in list(G["dismissed"].items())}
-    return {"titles": dict(G["titles"]), "auto_titles": dict(G["auto_titles"]), "archived": set(G["archived"]), "starred": set(G["starred"]), "closed": closed, "targeted": targeted, "dismissed": dismissed, "read": dict(G["read"])}
+    return {"titles": dict(G["titles"]), "auto_titles": dict(G["auto_titles"]), "digests": {thread: dict(made) for thread, made in list(G["digests"].items())}, "archived": set(G["archived"]), "starred": set(G["starred"]), "closed": closed, "targeted": targeted, "dismissed": dismissed, "read": dict(G["read"])}
 
 
 async def mark_seen(thread, count):

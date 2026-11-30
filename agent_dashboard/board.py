@@ -1,13 +1,14 @@
 """The threads behind the web workplace, read from the logs on each call: types, status, steps and handoffs."""
 
 import datetime as dt
+import hashlib
 import html
 import json
 import re
 from urllib.parse import quote
 
 from .redact import redact
-from .activity import ANSWER, ASK_NOTE_RE, ASKING_RE, ERROR, HANDOFF_NOTE_RE, ORDER, QUESTION, activity, handoff_names, one_line, summary_of
+from .activity import ANSWER, ASK_NOTE_RE, ASKING_RE, ERROR, HANDOFF_NOTE_RE, NOTICE, ORDER, QUESTION, activity, handoff_names, one_line, summary_of
 from .i18n import t
 from .store import AGENTS, LOG_DIR, base
 
@@ -48,6 +49,29 @@ def parse(text):
         body = html.unescape(text[mark.end() : following.start() if following else len(text)].strip())  # Slack sends &amp; &lt; &gt;
         entries.append({"speaker": mark.group(1), "time": mark.group(2), "stored": mark.group(3), "text": body})
     return entries
+
+
+def is_reply(entry):
+    """An agent's answer: not the user's, not the bot's, and neither a stop nor an error."""
+    return entry["speaker"] not in (USER, "봇") and entry["kind"] not in (ERROR, NOTICE)
+
+
+def reply_key(text):
+    """What a reply's digest is kept under: its text, so a reply edited away never takes the digest of the one before."""
+    return hashlib.md5(text.encode()).hexdigest()[:12]
+
+
+def final_reply(entries):
+    """Index of the reply shown as written: the last reply, while the user has written nothing after it. None otherwise."""
+    last = next((i for i in range(len(entries) - 1, -1, -1) if is_reply(entries[i])), None)
+    return last if last is not None and not any(e["speaker"] == USER for e in entries[last + 1 :]) else None
+
+
+def undigested(thread):
+    """Texts of the replies other than the one shown as written that have no digest yet."""
+    final = final_reply(thread["entries"])
+    replies = [e["text"] for i, e in enumerate(thread["entries"]) if is_reply(e) and i != final]
+    return [text for text in replies if reply_key(text) not in thread["digests"]]
 
 
 def classify(entry):
@@ -170,6 +194,7 @@ def load(path, now, web, asking=None, meta=None):
     agents = [e for e in entries if e["speaker"] not in (USER, "봇")]
     title = next(e for e in [*[e for e in entries if e["speaker"] == USER], entries[0]])["summary"]
     thread["title"] = meta.get("titles", {}).get(thread["id"]) or meta.get("auto_titles", {}).get(thread["id"]) or (title if len(title) <= TITLE_LIMIT else title[: TITLE_LIMIT - 1] + "…")
+    thread["digests"] = meta.get("digests", {}).get(thread["id"], {})
     thread["archived"] = thread["id"] in meta.get("archived", ())
     thread["starred"] = thread["id"] in meta.get("starred", ())
     thread["unread"] = thread["web"] and any(e["speaker"] not in (USER, "봇") for e in entries[meta.get("read", {}).get(thread["id"], 0):])  # a reply not yet seen

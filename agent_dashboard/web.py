@@ -336,12 +336,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, "not found")
         opened = int(one("m")) if one("m").isdigit() else None
         if action is None:
-            on_loop(engine.mark_seen(found["id"], len(found["entries"])))  # state changes on the loop, not on this HTTP thread
+            self.seen(found)
             view = engine.view(found["id"])
             shown = view["files"][int(one("f"))] if one("f").isdigit() and int(one("f")) < len(view["files"]) else None
             text = artifacts.preview_text(shown["path"]) if shown and shown["kind"] in (artifacts.MARKDOWN, artifacts.TEXT) else None
             shown = {**shown, "pages": artifacts.pdf_pages(shown["path"])} if shown and shown["kind"] == artifacts.PDF else shown
             page = pages.render_session(found, self.threads(), engine.topics(), view, one("tab", "talk"), MODELS, EFFORTS, one("answer") or None, opened, shown, text)
+            self.digest(found)
             return self.send(200, page)
         if action == "/flow":
             return self.send(200, json.dumps(board.flow(found), ensure_ascii=False), "application/json; charset=utf-8")
@@ -350,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_pdf_page(found, number, page)
         if action.startswith("/file/"):
             return self.send_file(found, int(action[6:]), bool(one("frame")))
-        self.live(found, one("v"), set(one("h").split(",")), opened, one("seen") == "1")
+        self.live(found, one("v"), set(one("h").split(",")), opened, one("seen") == "1", one("back") == "1")
 
     def stamp(self, found):
         """What a session's page depends on, cheap to look up: the files' times and what the engine holds in memory."""
@@ -358,14 +359,28 @@ class Handler(BaseHTTPRequestHandler):
         files = [(p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None for p in (log, log.with_name(log.name + ".trace"))]
         view, kept = engine.view(tid), engine.G
         cards = [(ts, card["blocks"], card["note"]) for ts, card in view["cards"]]
-        marks = [kept[key].get(tid) for key in ("closed", "dismissed", "targeted", "titles", "auto_titles")]
+        marks = [kept[key].get(tid) for key in ("closed", "dismissed", "targeted", "titles", "auto_titles", "digests")]
         return repr((files, view["live"], view["summary"], view["queued"], view["compacting"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"]))
 
-    def live(self, found, have, hashes, opened, looked=False):
+    def digest(self, found):
+        """The earlier replies of a session looked at that have no digest yet (older ones, or a reply that just stopped being the last) get one, off this request's way."""
+        texts = board.undigested(found)
+        if texts:
+            LOOP.call_soon_threadsafe(engine.digest_replies, found["id"], texts)
+
+    def seen(self, found, close=True):
+        """The user looks at a session: mark it seen. close: the session was opened or came back in view, so its notification
+        is closed on every browser too, off this request's way (a page that merely stays in view may have nobody in front of it)."""
+        on_loop(engine.mark_seen(found["id"], len(found["entries"])))  # state changes on the loop, not on this HTTP thread
+        if close:
+            badge = lambda: board.app_badge([t for t in self.threads() if t["web"]])
+            threading.Thread(target=push.clear, args=(found["id"], badge), daemon=True).start()
+
+    def live(self, found, have, hashes, opened, looked=False, back=False):
         """The changing parts of a session. Held until they differ from the version the browser has, or LIVE_WAIT passes.
 
         The session is read and drawn again only when its stamp moves. Parts the browser already holds
-        (hashes) are sent as their hash alone. looked: the page is in view, so what it gets is seen.
+        (hashes) are sent as their hash alone. looked: the page is in view, so what it gets is seen. back: it has just come back in view.
         """
         end, mark, version, items = time.monotonic() + (LIVE_WAIT if have else 0), None, have, []
         while True:
@@ -376,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(404, "not found")
                 mark, view = now, engine.view(found["id"])
                 items = [(key, pages.part_hash(key, part), part) for key, part in pages.talk_items(found, view, opened)]
+                self.digest(found)
                 extra = {"dock": pages.dock(found), "working": pages.working(found, view), "status": pages.status_label(found), "title": pages.tab_title(found), "heading": found["title"], "need": found["status"] == board.WAITING, "btw": pages.btw_items(view["btw"]), "js": pages.JS_VERSION}
                 version = pages.digest("".join(h for _, h, _ in items) + json.dumps(extra, ensure_ascii=False))
             if version != have or time.monotonic() >= end:
@@ -383,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(LIVE_STEP)
         data = {"v": version, "items": [[key, h, None if h in hashes else part] for key, h, part in items], **extra}
         if looked:
-            on_loop(engine.mark_seen(found["id"], len(found["entries"])))  # state changes on the loop, not on this HTTP thread
+            self.seen(found, close=back)
         data["side"] = pages.side(self.threads(), engine.topics(), found["channel"], found["id"])
         if not have:  # the first look: the whole talk, for a browser that holds nothing yet
             data["html"] = "".join(part for _, _, part in items)

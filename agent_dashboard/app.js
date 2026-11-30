@@ -593,9 +593,14 @@
     const state = $(".side")?.dataset.badge || "0";
     if (navigator.setAppBadge) (state === "dot" ? navigator.setAppBadge() : Number(state) ? navigator.setAppBadge(Number(state)) : navigator.clearAppBadge()).catch(() => {});
   }
+  // A session in view: its notification on this device goes now, not when the server's close push arrives.
+  function closeShown() {
+    if (!$("#thread") || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.getRegistration().then(reg => reg?.getNotifications({ tag: location.pathname })).then(list => list?.forEach(n => n.close())).catch(() => {});
+  }
   // Back in view on a session: what it shows is seen now, not when the waiting live request returns.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && $("#thread")) fetch(`${location.pathname}/live?seen=1`).catch(() => {});
+    if (!document.hidden && $("#thread")) { fetch(`${location.pathname}/live?seen=1&back=1`).catch(() => {}); closeShown(); }
   });
 
   // A /btw answer being made: count the seconds on from what the server last drew (data-age), with no clock of the server needed.
@@ -625,6 +630,7 @@
     showPush();
     showTheme();
     showBadge();
+    closeShown();
     pushButton().catch(() => {});
     if (location.hash === "#say") $("form.composer textarea")?.focus({ preventScroll: true });
   }

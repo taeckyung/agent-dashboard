@@ -46,6 +46,14 @@ if "--system-prompt" in args and "제목" in args[args.index("--system-prompt") 
     title = "짧은 자동 제목" if "TITLED" in prompt else "가나다라마바사아자차카타파하거너더" if "TITLE15" in prompt else ""
     print(json.dumps({"type": "result", "result": "", "structured_output": {"title": title} if "--json-schema" in args else None}))
     sys.exit(0)
+if "--system-prompt" in args and "<reply>" in args[args.index("--system-prompt") + 1]:  # the digest of a finished reply
+    with open(fd / "digest_calls.jsonl", "a") as f:
+        f.write(json.dumps({"prompt": prompt, "args": args}) + "\\n")
+    if (fd / "digestfail").exists():
+        sys.exit(1)
+    k = len((fd / "digest_calls.jsonl").read_text().splitlines())
+    print(json.dumps({"type": "result", "result": f"답변요약{k} <b>"}))
+    sys.exit(0)
 if "--system-prompt" in args and "stream-json" not in args:  # the progress summary: one short answer, no stream
     with open(fd / "summary_calls.jsonl", "a") as f:
         f.write(json.dumps({"prompt": prompt, "args": args, "cwd": os.getcwd()}) + "\\n")
@@ -1972,6 +1980,77 @@ async def push_changes():
     check("a stop with a message of the user left behind it sends nothing", len(sent) == 1)
 
 
+async def push_clears_seen():
+    """A session the user has seen closes its notification on every browser: one close push per notification sent."""
+    sent, answers = [], {}
+    push.SENDER = lambda one, payload: (sent.append((one["endpoint"], json.loads(payload))), answers.get(one["endpoint"], 201))[1]
+    push.save([]); await post("/push/subscribe", {"sub": SUB("f")}); await post("/push/subscribe", {"sub": SUB("g")})
+    row = lambda i, status, wait=(): {"id": i, "web": True, "status": status, "title": "일", "url": f"/t/general/x_{i}", "entries": [], "pending": [{"key": k, "question": "q"} for k in wait]}
+    closes = lambda: [s for s in sent if "close" in s[1]]
+    push.reset()
+    push.poll([row("c1", "진행 중"), row("c2", "진행 중")]); push.poll([row("c1", "입력 대기", ["1:0"]), row("c2", "완료")])
+    push.clear("c1", lambda: 1)
+    check("seeing a pushed session sends one close push to every browser with its address and the badge",
+          sorted(s[0][-1] for s in closes()) == ["f", "g"] and all(s[1] == {"close": "/t/general/x_c1", "badge": 1} for s in closes()))
+    check("a close push shows nothing: it has no title or text", all("title" not in s[1] and "body" not in s[1] for s in closes()))
+    push.clear("c1", lambda: 0)
+    check("seeing the same session again sends nothing more", len(closes()) == 2)
+    push.clear("c2", lambda: 0)
+    check("seeing a session that was never pushed sends nothing", len(closes()) == 2)
+    push.poll([row("c1", "입력 대기", ["1:0", "2:0"])]); push.clear("c1", lambda: 0)
+    check("a new question pushed again is closed again, once", len(closes()) == 4)
+    answers["https://fcm.googleapis.com/fcm/send/g"] = 410
+    push.poll([row("c1", "입력 대기", ["1:0", "2:0", "3:0"])]); push.clear("c1", lambda: 0)
+    check("a subscription reported as gone on a close push is deleted", [s["endpoint"][-1] for s in push.subs()] == ["f"])
+    await post("/push/subscribe", {"sub": SUB("h")}); answers["https://fcm.googleapis.com/fcm/send/h"] = 404
+    push.poll([row("c1", "입력 대기", ["1:0", "2:0", "3:0", "4:0"])]); push.clear("c1", lambda: 0)
+    check("a subscription answered 404 on a close push is deleted too", [s["endpoint"][-1] for s in push.subs()] == ["f"])
+    apple = SUB("i").replace("fcm.googleapis.com/fcm/send", "web.push.apple.com")
+    await post("/push/subscribe", {"sub": apple}); sent.clear()
+    push.poll([row("c1", "입력 대기", ["1:0", "2:0", "3:0", "4:0", "5:0"])]); push.clear("c1", lambda: 0)
+    to = lambda kind: sorted(s[0].split("/")[2] for s in sent if kind in s[1])
+    check("an iPhone gets the notification but never a close push, which Safari could answer by dropping the subscription",
+          to("title") == ["fcm.googleapis.com", "web.push.apple.com"] and to("close") == ["fcm.googleapis.com"])
+    sent.clear(); real_sender = push.SENDER
+    def seen_while_sending(one, payload):  # the user opens the session while its notification is still being sent
+        if "title" in json.loads(payload):
+            push.clear("c1", lambda: 0)
+        return real_sender(one, payload)
+    push.SENDER = seen_while_sending
+    push.poll([row("c1", "입력 대기", ["1:0", "2:0", "3:0", "4:0", "5:0", "6:0"])])
+    push.SENDER = real_sender
+    check("a session seen while its notification is still being sent is closed too", len(closes()) == 1)
+    url, thread = await start("알림 닫기 확인")
+    await until(idle)
+    real = {**by()[thread], "web": True}
+    push.reset(); sent.clear()
+    push.poll([{**real, "status": "진행 중", "pending": []}]); push.poll([{**real, "status": "입력 대기", "pending": [{"key": "9:0", "question": "q"}]}])
+    await get(url)
+    check("opening a pushed session's page closes its notification everywhere", await until(lambda: [s[1]["close"] for s in closes()] == [url], 3))
+    await get(url + "/live?seen=1")
+    await asyncio.sleep(0.2)
+    check("looking at it again sends no other close push", len(closes()) == 1)
+    push.poll([{**real, "status": "입력 대기", "pending": [{"key": "9:0", "question": "q"}, {"key": "9:1", "question": "q"}]}])
+    await get(url + "/live?seen=0")
+    await asyncio.sleep(0.2)
+    check("a page in a hidden window does not close the notification", len(closes()) == 1)
+    await get(url + "/live?seen=1")
+    await asyncio.sleep(0.2)
+    check("a page left open in view does not close a notification pushed meanwhile: the user may be away", len(closes()) == 1)
+    await get(url + "/live?seen=1&back=1")
+    check("coming back to the page closes it", await until(lambda: len(closes()) == 2, 3))
+    worker = (await get("/sw.js"))[1]
+    close_part = next((line for line in worker.splitlines() if "= data.close ?" in line), "")  # the branch taken for a close push
+    branches = worker.split("= data.close ?")[1].split("\n    : ") if "= data.close ?" in worker else ["", ""]
+    check("the worker closes the notifications tagged with the session on a close push, and shows none for it",
+          "getNotifications({ tag: data.close })" in worker and ".close()" in close_part and "showNotification" not in close_part
+          and worker.count("showNotification") == 1 and len(branches) == 2 and branches[1].startswith("self.registration.showNotification("))
+    app = (await get("/app.js"))[1]
+    check("the session page closes its own notification on this device at once", "getNotifications({ tag: location.pathname })" in app)
+    check("the page says when it comes back in view, and only then", app.count("back=1") == 1 and "/live?seen=1&back=1" in app)
+    push.save([])
+
+
 async def sidebar_groups():
     """Every topic lists its sessions in the sidebar under a fold; the one being looked at is open and marked."""
     t = by()
@@ -2169,6 +2248,64 @@ async def summaries():
     await until(idle)
 
 
+digest_calls = lambda: [json.loads(line) for line in (ROOT / "digest_calls.jsonl").read_text().splitlines()] if (ROOT / "digest_calls.jsonl").exists() else []
+
+
+async def reply_digests():
+    """Every agent reply but the last shows a digest of the whole reply; the last one is shown as written."""
+    url, thread = await start("DIGEST 첫 질문")
+    await until(idle)
+    await post(url + "/say", {"text": "DIGEST 둘째 질문"})
+    await until(idle)
+
+    async def parts():
+        items = json.loads((await get(url + "/live"))[1])["items"]
+        return {k: html for k, _, html in items if k.startswith("m")}
+
+    entries = lambda: by()[thread]["entries"]
+    replies = lambda: [i for i, e in enumerate(entries()) if e["speaker"] not in ("사용자", "봇")]
+    key = lambda i: board.reply_key(entries()[i]["text"])
+    await until(lambda: all(key(i) in engine.G["digests"].get(thread, {}) for i in replies()))
+    shown, (first, last) = await parts(), (replies()[0], replies()[-1])
+    check("an earlier reply shows the digest of the whole reply, escaped, in place of its first line", "답변요약" in shown[f"m{first}"] and "&lt;b&gt;" in shown[f"m{first}"] and "둘째 문단 본문" not in shown[f"m{first}"])
+    check("the last reply is shown as written", 'class="body md"' in shown[f"m{last}"] and "둘째 문단 본문" in shown[f"m{last}"] and "답변요약" not in shown[f"m{last}"])
+    check("the user's messages are shown as before", "DIGEST 첫 질문" in shown["m0"] and "답변요약" not in shown["m0"])
+    told = digest_calls()[-1]
+    check("the digest is made from the whole reply, tagged as material", "turn" in told["prompt"] and "둘째 문단 본문" in told["prompt"] and "<reply>" in told["prompt"] and told["args"][told["args"].index("--model") + 1] == "haiku")
+    saved = json.loads((ROOT / "web_state.json").read_text(encoding="utf-8"))["web"].get("digests", {})
+    check("the digests are kept on disk: a restart keeps them", key(first) in saved.get(thread, {}))
+    await post(url + "/say", {"text": "DIGEST 셋째 질문"})
+    await until(idle)
+    shown, r = await parts(), replies()
+    check("when a new reply comes, the one before it turns into its digest", "답변요약" in shown[f"m{r[-2]}"] and 'class="body md"' in shown[f"m{r[-1]}"])
+    (ROOT / "digestfail").touch()
+    before = len(digest_calls())
+    await post(url + "/say", {"text": "DIGEST 실패할 답"})
+    await until(idle)
+    await until(lambda: len(digest_calls()) > before)
+    await asyncio.sleep(0.3)
+    (ROOT / "digestfail").unlink()
+    await post(url + "/say", {"text": "DIGEST 마지막 질문"})
+    await until(idle)
+    await until(lambda: key(replies()[-1]) in engine.G["digests"].get(thread, {}))
+    shown, r = await parts(), replies()
+    check("a failed digest call leaves the first line, and the turn ended normally", "둘째 문단 본문" in shown[f"m{r[-2]}"] and "답변요약" not in shown[f"m{r[-2]}"] and "turn" in entries()[r[-2]]["text"])
+    engine.G["digests"][thread].pop(key(first))  # a reply from before digests were kept
+    shown = await parts()
+    check("a reply with no digest yet shows its first line meanwhile", "둘째 문단 본문" in shown[f"m{first}"])
+    await until(lambda: key(first) in engine.G["digests"][thread])
+    shown = await parts()
+    check("a reply with no digest gets one in the background once the session is looked at", "답변요약" in shown[f"m{first}"])
+    r = replies()
+    await post(url + "/say", {"text": "DIGEST NAP 뒤이은 질문"})
+    await until(lambda: core.busy(thread))
+    shown = await parts()
+    check("once the user writes after a reply, that reply shows its digest, even while the next one is being written", core.busy(thread) and "답변요약" in shown[f"m{r[-1]}"] and 'class="body md"' not in shown[f"m{r[-1]}"])
+    await until(idle)
+    shown, r = await parts(), replies()
+    check("the last reply with no message of the user after it stays as written", 'class="body md"' in shown[f"m{r[-1]}"] and "답변요약" not in shown[f"m{r[-1]}"])
+
+
 title_calls = lambda marker: [c for c in (json.loads(line) for line in (ROOT / "title_calls.jsonl").read_text().splitlines()) if marker in c["prompt"]] if (ROOT / "title_calls.jsonl").exists() else []
 
 
@@ -2246,7 +2383,7 @@ async def main():
     old_logs()
     scan_cache()
     markdown()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, reply_digests, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)

@@ -27,12 +27,14 @@ POLL_SEC = 2  # how often the statuses are compared
 TTL = 6 * 3600  # seconds a push service keeps a push for a phone that is off or asleep
 SEND_TIMEOUT = 5  # seconds one push service may take; the browsers are served at the same time
 MAX_SUBS = 20  # browsers kept: more is a flood, not a household
-HOSTS = {"fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"}  # the push services of Chrome, Firefox, Safari
+APPLE = "web.push.apple.com"  # Safari: gets no close push
+HOSTS = {"fcm.googleapis.com", "updates.push.services.mozilla.com", APPLE}  # the push services of Chrome, Firefox, Safari
 HOST_ENDS = (".notify.windows.com",)  # Edge
 ENDPOINT = re.compile(r"https://([a-z0-9.-]+)(?::443)?/[A-Za-z0-9_\-./~%?=&+:]*")  # no userinfo, no backslash, no other port: nothing else is ever called
 B64 = re.compile(r"[A-Za-z0-9_-]{1,512}={0,2}")
 LAST: dict[str, tuple] = {}  # session id -> (status, number of entries, keys of what waits) at the last look
 SEEN = {"first": True}  # True until the first look has been made
+SHOWN: dict[str, str] = {}  # session id -> address of a notification pushed and not yet closed
 LOCK = threading.Lock()
 
 
@@ -118,6 +120,7 @@ def add(text):
 def reset():
     """Forget what was seen: the next look only learns."""
     LAST.clear()
+    SHOWN.clear()
     SEEN["first"] = True
 
 
@@ -144,17 +147,32 @@ def deliver(sub, payload):
 SENDER = deliver  # replaced in tests
 
 
-def notify(thread, badge=0):
-    """One push about a session to every browser, sent at the same time. A subscription reported as gone (404, 410) is deleted.
-
-    badge: what the app icon shows, from board.app_badge: a number, "dot" or 0.
-    """
-    payload = json.dumps({"title": t(thread["status"]), "body": redact.redact(thread["title"]), "url": thread["url"], "badge": badge}, ensure_ascii=False)
-    found = subs()
+def send(payload, found=None):
+    """One payload to every browser (or to found), sent at the same time. A subscription reported as gone (404, 410) is deleted."""
+    found = subs() if found is None else found
     with ThreadPoolExecutor(max_workers=max(1, len(found))) as pool:
         for sub, code in zip(found, pool.map(lambda one: SENDER(one, payload), found)):
             if code in (404, 410):
                 remove(sub["endpoint"])
+
+
+def notify(thread, badge=0):
+    """One push about a session to every browser, through send().
+
+    badge: what the app icon shows, from board.app_badge: a number, "dot" or 0.
+    """
+    send(json.dumps({"title": t(thread["status"]), "body": redact.redact(thread["title"]), "url": thread["url"], "badge": badge}, ensure_ascii=False))
+
+
+def clear(thread_id, badge):
+    """The user has seen a session: close its notification on every browser but Safari's. One close push per notification pushed,
+    none otherwise, since Chrome may show a notice of its own for pushes that show nothing; Safari drops a subscription after a
+    few of them, so an iPhone closes a notification only when the session is opened there. A close push that cannot be delivered
+    is not sent again. badge: a function giving what the app icon shows, called only when a close push goes out."""
+    with LOCK:
+        url = SHOWN.pop(thread_id, None)
+    if url is not None and ready():
+        send(json.dumps({"close": url, "badge": badge()}), [s for s in subs() if ENDPOINT.fullmatch(s["endpoint"]).group(1) != APPLE])
 
 
 def look_of(thread):
@@ -181,6 +199,8 @@ def poll(threads, quiet=()):
         LAST[thread["id"]] = look_of(thread)
     badge = board.app_badge([t for t in threads if t["web"]])
     for thread in changed if ready() else []:
+        with LOCK:
+            SHOWN[thread["id"]] = thread["url"]  # before sending: a session seen while the push is on its way is closed too
         notify(thread, badge)
 
 
@@ -256,9 +276,11 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 self.addEventListener("push", (event) => {
   const data = event.data ? event.data.json() : {};
   const badge = !("badge" in data && self.navigator.setAppBadge) ? Promise.resolve() : data.badge === "dot" ? self.navigator.setAppBadge() : data.badge ? self.navigator.setAppBadge(data.badge) : self.navigator.clearAppBadge();
-  event.waitUntil(Promise.all([badge.catch(() => {}), self.registration.showNotification(data.title || "Agents", {
-    body: data.body || "", tag: data.url || "agents", renotify: true, icon: "/icon-192.png", data: { url: data.url || "/" },
-  })]));
+  const shown = data.close ? self.registration.getNotifications({ tag: data.close }).then((list) => list.forEach((n) => n.close()))  // seen on some device: gone here too
+    : self.registration.showNotification(data.title || "Agents", {
+      body: data.body || "", tag: data.url || "agents", renotify: true, icon: "/icon-192.png", data: { url: data.url || "/" },
+    });
+  event.waitUntil(Promise.all([badge.catch(() => {}), shown]));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

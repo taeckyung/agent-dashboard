@@ -167,7 +167,7 @@ label { font-size:13px; color:var(--mid); }
 .msg .body { overflow-wrap:anywhere; }
 .msg.rec .body { color:var(--soft); }
 .msg.live pre.body { margin:0; white-space:pre-wrap; font:inherit; color:var(--mid); }
-.msg.live .sum { white-space:pre-wrap; }
+.msg .sum { white-space:pre-wrap; }
 .qmark { font-size:13px; font-weight:700; color:var(--accent); white-space:nowrap; }
 .closed { color:var(--soft); font-size:13.5px; display:flex; gap:10px; align-items:center; margin-top:2px; }
 .closed s { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

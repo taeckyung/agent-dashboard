@@ -17,8 +17,8 @@ from . import artifacts
 from . import auth
 from .i18n import html_lang, js_words, t as tr
 from . import mdhtml
-from .activity import ERROR, NOTICE, QUESTION, one_line, typed
-from .board import DONE, OLD_DAYS, RECORD, STALLED, USER, WAITING, app_badge
+from .activity import QUESTION, one_line, typed
+from .board import DONE, OLD_DAYS, RECORD, STALLED, USER, WAITING, app_badge, final_reply, is_reply, reply_key
 from .flowchart import flow_list, flow_svg
 from . import store
 from .store import base
@@ -459,7 +459,8 @@ def message(index, entry, thread, opened=None, files=(), full=False):
     )
     quiet = " rec" if entry["kind"] == RECORD or entry["speaker"] == "봇" else ""
     kind = f"{RECORD} · " if entry["kind"] == RECORD else ""
-    body = f'<div class="body md">{render_md(entry["text"])}</div>' if full else f'<div class="body">{esc(kind + entry["summary"])}</div>'
+    made = thread.get("digests", {}).get(reply_key(entry["text"])) if not full and is_reply(entry) else None  # the digest of an earlier reply, once made
+    body = f'<div class="body md">{render_md(entry["text"])}</div>' if full else f'<div class="body sum">{esc(kind + made)}</div>' if made else f'<div class="body">{esc(kind + entry["summary"])}</div>'
     tools, editing = message_tools(index, entry, thread)
     foot = f'<div class="foot">{more}{tools}</div>' if more or tools else ""  # lower left: the raw text, then the icons shown on hover
     return (
@@ -491,7 +492,7 @@ def card_form(url, ts, card):
 def talk_items(thread, view=None, opened=None):
     """The messages of a session as (key, html): the page replaces only the parts that changed."""
     view, out, day = view or {}, [], None
-    final = next((i for i in range(len(thread["entries"]) - 1, -1, -1) if thread["entries"][i]["speaker"] not in (USER, "봇") and thread["entries"][i]["kind"] not in (ERROR, NOTICE)), None)  # the last reply is shown as written: a stop or an error is no reply
+    final = final_reply(thread["entries"])  # the last reply is shown as written until the user writes after it: a stop or an error is no reply
     notes = [(n, f'<div class="msg rec">{avatar("봇")}<div><div class="l1"><span class="nm">{tr("봇")}</span><span class="tm">{esc(time)}</span></div><div class="body">{esc(text)}</div></div></div>', at) for n, (time, text, at) in enumerate(view.get("notes", []))]
     for i, entry in enumerate(thread["entries"]):
         out += [(f"n{n}", html) for n, html, at in notes if at == i]  # written before this message
