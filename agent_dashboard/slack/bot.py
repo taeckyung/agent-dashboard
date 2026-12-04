@@ -184,7 +184,7 @@ async def main():
         if body["user"]["id"] in ALLOWED_USERS:
             stop_thread(body["actions"][0]["value"])
 
-    @app.action(re.compile(r"(ask|plan)_\w+"))
+    @app.action(re.compile(r"(ask|plan|perm)_\w+"))
     async def on_approval(ack, body, client):
         await ack()
         await approval_click(client, body["user"]["id"], body)

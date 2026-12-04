@@ -72,7 +72,7 @@ if "--system-prompt" in args and "stream-json" not in args:  # the progress summ
     if (fd / "sumslow").exists():  # a summary that takes longer than the turn
         time.sleep(8)
     k = len((fd / "summary_calls.jsonl").read_text().splitlines())
-    print(json.dumps({"type": "result", "result": f"- 요약{k}: 파일 읽는 중 <b>\\n- 한 일", "usage": {"input_tokens": 10, "output_tokens": 5}, "total_cost_usd": 0.0001}))
+    print(json.dumps({"type": "result", "result": f"- 요약{k}: 파일 읽는 중 <b>\\n- 한 일1\\n- 한 일2\\n- 한 일3\\n- 한 일4", "usage": {"input_tokens": 10, "output_tokens": 5}, "total_cost_usd": 0.0001}))
     sys.exit(0)
 sid = args[args.index("--resume") + 1] if "--resume" in args else "s-" + uuid.uuid4().hex[:6]
 skilled = sorted(p.name for p in (fd / "skills").iterdir() if (p / "SKILL.md").is_file())  # as Claude Code lists what is on disk
@@ -222,6 +222,14 @@ if "LONGLIVE" in prompt:  # an answer longer than one Slack live message, ending
     for piece in ["\\n\\n## 첫 제목\\n\\n앞부분 시작", *["가나다라마바사아자차 " for _ in range(120)], "\\n\\n```py\\nprint(", "1)\\n"]:
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": piece}}})
     time.sleep(20)
+if "LEADGROW" in prompt.split("[사용자]")[-1] and role == "기획자":  # the lead writes an open code block, waits for the test, then writes on
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": " 첫 줄\\n\\n```py\\nx = 1\\n"}}})
+    for _ in range(150):
+        if (fd / "grow").exists():
+            break
+        time.sleep(0.1)
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "y = 2\\n"}}})
+    time.sleep(2.5)
 if "SLOW" in prompt:
     time.sleep(1.2)
     emit({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"}}})
@@ -253,7 +261,9 @@ if "ASKCOLOR" in prompt:
 if "PLANIT" in prompt:
     text = "계획 " + show(approve([("ExitPlanMode", {"plan": "1단계: 파일을 고친다"})])[0])
 if "NEEDBASH" in prompt:
-    text = "권한 " + " ".join(d["behavior"] for d in approve([("Bash", {"command": "ls /"}), ("Write", {"file_path": "/etc/x"})]))
+    text = "권한 " + " ".join(d["behavior"] for d in approve([("Monitor", {"command": "git push"}), ("Monitor", {"command": "sudo ls"})]))
+if "SAFEBASH" in prompt:
+    text = "자동 " + " ".join(d["behavior"] for d in approve([("Bash", {"command": "pytest -q"}), ("Write", {"file_path": "ok.txt", "content": "hi"}), ("run_command", {"CommandLine": "ls"}), ("write_file", {"Path": "ok2.txt", "Content": "hi"}), ("Write", {"file_path": "/tmp/ok_outside.txt", "content": "hi"})]))
 if "SEEFILE" in prompt:
     path = re.search(r"- (\\S+note\\.txt)", prompt).group(1)
     text = "첨부 내용: " + open(path).read() + " / 이름들: " + " ".join(pathlib.Path(m).name.split("_", 1)[1] for m in re.findall(r"- (\\S+)", prompt))
@@ -304,6 +314,8 @@ if "MIDHAND" in prompt:
     text = "넘길 필요 없음."
 if "TOOLDONE" in prompt:
     text = "둘째\\n\\n```sh\\necho 2\\n```\\n끝"
+if "LEADGROW" in prompt.split("[사용자]")[-1] and role == "기획자":
+    text = "초안을 쓰는 중 첫 줄\\n\\n```py\\nx = 1\\ny = 2\\n```\\n끝"
 emit({"type": "result", "result": text, "session_id": sid, "is_error": False})
 """
 )
@@ -493,12 +505,15 @@ from agent_dashboard import approvals  # noqa: E402
 from agent_dashboard import board  # noqa: E402
 from agent_dashboard import engine as core  # noqa: E402
 from agent_dashboard import store  # noqa: E402
+
+store.AGY = None  # keep host agy out of default Claude-only usage tests
 from agent_dashboard import memory  # noqa: E402
 from agent_dashboard import summary  # noqa: E402
 from agent_dashboard import skills  # noqa: E402
 from agent_dashboard import web  # noqa: E402
 from agent_dashboard import web_engine as engine  # noqa: E402
 from agent_dashboard import mdhtml  # noqa: E402
+from agent_dashboard import pages as html_pages  # noqa: E402
 from agent_dashboard import web_manage  # noqa: E402
 from agent_dashboard import push  # noqa: E402
 
@@ -578,6 +593,12 @@ async def agent_block(url, name):
     return shown[1].split('data-agent="', 1)[0] if len(shown) > 1 else ""
 
 
+async def live_part(url, name):
+    """The live message of one agent in the talk (pages.talk_items), from the page's live data."""
+    items = json.loads((await get(url + "/live"))[1])["items"]
+    return dict((k, part) for k, _, part in items).get(f"live-{name}", "")
+
+
 confirms = lambda since: [c for c in calls()[since:] if c["prompt"].startswith(("(하네스 확인)", "(harness check)"))]  # the harness's confirmation calls since an index
 idle = lambda: not engine.TASKS
 
@@ -634,14 +655,15 @@ async def pages():
     check("text from the logs is escaped once", "<script>alert" not in body and "&lt;script&gt;alert(1)" in body and "&amp;amp;" not in (await get("/?topic=" + quote("연구")))[1])
     url = "/t/" + quote("연구") + "/2026-11-27_100.1"
     code, body, _ = await get(url)
-    check("session page: one line per message, original folded, the question in a box", code == 200 and len(re.findall(r'class="msg[ "]', body)) == 4 and 'class="pane"' not in body and '<span class="t">0단계 실험을 시작할까요?</span>' in body)
-    check("a message carries its index for the right-click menu, with no raw-text link under it", 'class="msg" data-i="2"' in body and 'class="raw"' not in body and f'href="{url}?m=2"' not in body)
+    in_thread = body.split('id="thread"', 1)[1].split('id="working"', 1)[0]
+    check("session page: user and lead only, original shown, the question in a box", code == 200 and len(re.findall(r'class="msg[ "]', body)) == 2 and "보고서를 썼습니다" not in in_thread and "결정 기록" not in in_thread and 'class="pane"' not in body and '<span class="t">0단계 실험을 시작할까요?</span>' in body)
+    check("a message carries its index for the right-click menu, with no raw-text link under it", 'class="msg" data-i="1"' in body and 'class="raw"' not in body and f'href="{url}?m=1"' not in body)
     code, raw, _ = await get(url + "/raw?m=2")
     check("the raw route gives a message's original, character for character, as plain text", code == 200 and raw == by()["100.1"]["entries"][2]["text"] and "**시작할까요?**" in raw)
     missing = [(await get(url + f"/raw?m={m}"))[0] for m in ("9", "-1", "x", "")]
     check("the raw route refuses a message that is not there", missing == [404] * 4)
     opened = (await get(url + "?m=2"))[1]
-    check("a message opens in the panel in full, the talk staying beside it", 'class="app panel"' in opened and '<div class="md"><div class="h h2">결론</div>' in opened and "<b>시작할까요?</b>" in opened and 'class="msg sel"' in opened and len(re.findall(r'class="msg[ "]', opened)) == 4)
+    check("a message opens in the panel in full, the talk staying beside it", 'class="app panel"' in opened and '<div class="md"><div class="h h2">결론</div>' in opened and "<b>시작할까요?</b>" in opened and 'class="msg sel"' in (await get(url + "?m=1"))[1] and len(re.findall(r'class="msg[ "]', opened)) == 2)
     check("the panel has an edge to drag, and its width is a setting the browser can change", '<div class="pane"><div class="grip"' in opened and "var(--pane, 420px)" in opened and "pane-width" in (await get("/app.js"))[1])
     check("a message that does not exist opens no panel", 'class="pane"' not in (await get(url + "?m=99"))[1] and 'class="pane"' not in (await get(url + "?m=2&tab=files"))[1])
     at = (await get("/?at=100.1:2"))[1]
@@ -677,10 +699,10 @@ async def conversation():
     check("the page exists at once, with the order and an input form", code == 200 and "CHAIN NEEDUSER 새 일" in body and f'action="{url}/say"' in body)
     await until(idle)
     t = by()[thread]
-    check("lead answers and hands off; the chain runs to its end", [e["speaker"] for e in t["entries"]] == ["사용자", "기획자", "연구원"] and t["entries"][1]["targets"] == ["연구원"])
+    check("lead answers and hands off; the chain runs to its end", [e["speaker"] for e in t["entries"]] == ["사용자", "기획자", "연구원", "기획자"] and t["entries"][1]["targets"] == ["연구원"])
     check("stored types are used: ASK makes it wait, one item per question", t["status"] == "입력 대기" and [e["question"] for e in t["pending"]] == ["어느 색으로 할지 정해 주세요", "크기는?"])
     raw = next((ROOT / "logs" / "general").glob(f"*_{thread}.md")).read_text(encoding="utf-8")
-    check("the log carries the types", re.findall(r"^### (\S+) \(.+\) \[(.+)\]$", raw, re.M) == [("사용자", "지시"), ("기획자", "확인 요청"), ("연구원", "최종 응답")])
+    check("the log carries the types", re.findall(r"^### (\S+) \(.+\) \[(.+)\]$", raw, re.M) == [("사용자", "지시"), ("기획자", "확인 요청"), ("연구원", "최종 응답"), ("기획자", "최종 응답")])
     item, other = t["pending"]
     check("choices given with the question are kept apart from it; each question has its key", item["options"] == ["빨강", "파랑"] and other["options"] == [] and (item["key"], other["key"]) == ("1:0", "1:1"))
     home, page = (await get("/"))[1], (await get(url))[1]
@@ -761,7 +783,7 @@ async def conversation():
     check("every choice goes in one message and closes its question", len(calls()) == sent + 1 and calls()[-1]["prompt"].endswith('[사용자] @기획자 "어느 색?" 질문의 답: 파랑\n@기획자 "어느 크기?" 질문의 답: 작게') and by()[tidb]["status"] == "완료")
     code, _, back = await post(url + "/say", {"text": "@연구원 파랑으로", "back": "http://evil.example/"})
     await until(idle)
-    t, last = by()[thread], calls()[-1]
+    t, last = by()[thread], [c for c in calls() if c["role"] == "연구원"][-1]  # the lead answers last, after the agent named
     check("an answer goes to the agent named, in its session", code == 303 and back == url and last["role"] == "연구원" and "--resume" in last["args"] and "[사용자] @연구원 파랑으로" in last["prompt"])
     check("answering clears the wait", t["status"] == "완료" and not t["pending"])
     check("the topic lists the session", thread in (await get("/?topic=general"))[1])
@@ -772,7 +794,7 @@ async def conversation():
     await post(url + "/say", {"text": "FORGOT 한 번 더"})
     await until(idle)
     page = json.loads((await get(url + "/live"))[1])["html"]
-    check("the last reply is shown in full, the ones before it as a line", page.count("답을 주시면 이어가겠습니다.") == 1 and page.rindex("답을 주시면") > page.rindex("한 번 더"))
+    check("every reply is shown in full, the earlier one too", page.count("답을 주시면 이어가겠습니다.") == 2 and page.rindex("답을 주시면") > page.rindex("한 번 더"))
 
 
 async def live_and_stop():
@@ -782,15 +804,15 @@ async def live_and_stop():
     code, body, _ = await get(url + "/live")
     data = json.loads(body)
     check("the web streams through a live updater of its own; Slack keeps its configured interval", core.live_updater is engine.live_updater and store.STREAM_INTERVAL == 3)
-    check("while a turn runs: live text, in-progress state and a stop button", code == 200 and "<b>기획자</b> 작업 중" in data["working"] and "초안을 쓰는 중" in data["working"] and data["status"] == "진행 중" and not data["need"])
+    check("while a turn runs: live text, in-progress state and a stop button", code == 200 and 'class="msg live"' in data["html"] and "초안을 쓰는 중" in data["html"] and not data["working"] and data["status"] == "진행 중" and not data["need"])
     page = (await get(url))[1]
     check("a running session's tab title is the plain 에이전트 작업, in the page and in the live data", data["title"] == "에이전트 작업" and "<title>에이전트 작업</title>" in page)
     check("there is no stop button of its own: the send button of an empty box stops the agents", f'action="{url}/stop"' not in data["working"] and f'class="stop" formaction="{url}/stop" formnovalidate' in page and 'class="send" name="interrupt" value="1"' in page)
-    check("the live fragment has a version that follows its content", data["v"] == json.loads((await get(url + "/live"))[1])["v"] and [k[0] for k, _, _ in data["items"]] == ["d", "m"] and 'class="side"' in data["side"])
-    check("the talk holds finished messages only: the agent at work is shown above the input box", "초안을 쓰는 중" not in data["html"] and 'class="msg live"' not in data["html"] and 'class="working"' in data["working"] and 'class="agents"' in data["working"])
+    check("the live fragment has a version that follows its content", data["v"] == json.loads((await get(url + "/live"))[1])["v"] and [k[0] for k, _, _ in data["items"]] == ["d", "m", "l"] and 'class="side"' in data["side"])
+    check("the lead's live answer streams in the talk with no working block above the input box", "초안을 쓰는 중" in data["html"] and 'class="msg live"' in data["html"] and not data["working"])
     held = ",".join(h for _, h, _ in data["items"])
     again = json.loads((await get(url + "/live?h=" + held))[1])
-    check("parts the browser already holds are sent without their HTML", [part for _, _, part in again["items"]] == [None, None] and all(part for _, _, part in data["items"]))
+    check("parts the browser already holds are sent without their HTML", [part for _, _, part in again["items"]] == [None, None, None] and all(part for _, _, part in data["items"]))
     t0 = time.monotonic()
     waiting = asyncio.create_task(get(url + "/live?v=" + data["v"]))
     await asyncio.sleep(0.8)
@@ -818,7 +840,7 @@ async def live_and_stop():
     url, thread = await start("LONGLIVE 긴 답변")
     await until(lambda: "print(1)" in engine.LIVE.get(thread, {}).get("기획자", ""))
     text = engine.LIVE[thread]["기획자"]
-    block = await agent_block(url, "기획자")
+    block = await live_part(url, "기획자")
     check("a long answer stays whole while it is written: its start is not dropped when it passes a Slack message's length", text.startswith("초안을 쓰는 중\n\n## 첫 제목") and "앞부분 시작" in text and text.count("가나다라마바사아자차") == 120)
     check("the live text is the Markdown as written, not Slack's mrkdwn", "## 첫 제목" in text and "*첫 제목*" not in text)
     code = block.split('<pre class="code">', 1)[-1].split("</pre>", 1)[0]
@@ -833,7 +855,7 @@ async def live_and_stop():
     await until(idle)
     url, thread = await start("MCPTOOL 도구 이름")
     await until(lambda: "mcp__claude_ai__read" in json.dumps(engine.view(thread), ensure_ascii=False))
-    block = await agent_block(url, "기획자")
+    block = await live_part(url, "기획자")
     code = block.split('<pre class="code">', 1)[-1].split("</pre>", 1)[0]
     check("a tool name with underscores: the status line stays whole and out of the code block", code.strip() == "x = 1" and "mcp__claude_ai__read 사용 중..." in block.split('<div class="body', 1)[0] and "_" not in engine.LIVE[thread]["기획자"])
     data = json.loads((await get(url + "/live"))[1])
@@ -844,8 +866,9 @@ async def live_and_stop():
     try:
         pushed = json.loads((await asyncio.wait_for(waiting, 5))[1])
     except (asyncio.TimeoutError, TimeoutError):
-        pushed = {"working": ""}
-    check("a change of the status line alone reaches the page at once", time.monotonic() - t0 < 3 and "다른 상태" in pushed["working"])
+        pushed = {"items": []}
+    live_html = dict((k, p) for k, _, p in pushed.get("items", [])).get("live-기획자") or ""
+    check("a change of the status line alone reaches the page at once", time.monotonic() - t0 < 3 and "다른 상태" in live_html)
     await post(url + "/stop")
     await until(idle)
     url, thread = await start("TOOLONLY 도구만 남은 끝")
@@ -855,7 +878,7 @@ async def live_and_stop():
     url, thread = await start("TOOLHAND 넘김으로 끝난 글")
     await until(lambda: idle() and len(by().get(thread, {}).get("entries", [])) >= 3)
     first = by()[thread]["entries"][1]
-    check("a text ending in a handoff, repeated by the result after a tool-only message, is stored once and still hands off", first["speaker"] == "기획자" and first["text"].count("작업 완료.") == 1 and "HANDOFF" not in first["text"] and [c["role"] for c in calls()[n:]] == ["기획자", "리뷰어"])
+    check("a text ending in a handoff, repeated by the result after a tool-only message, is stored once and still hands off", first["speaker"] == "기획자" and first["text"].count("작업 완료.") == 1 and "HANDOFF" not in first["text"] and [c["role"] for c in calls()[n:]] == ["기획자", "리뷰어", "기획자"])
     n = len(calls())
     url, thread = await start("MIDHAND 중간 제어 줄")
     await until(idle)
@@ -872,14 +895,14 @@ async def live_and_stop():
     await until(lambda: idle() and len(by().get(thread, {}).get("entries", [])) >= 3)
     first = by()[thread]["entries"][1]
     check("while the harness asks, the status line says so", shown)
-    check("an answer that writes the handoff at its end: the handoff goes", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "리뷰어"] and len(confirms(n)) == 1 and first["text"].endswith("_→ 리뷰어에게 넘김_") and "_제어 줄 확인: 의도한 넘김임._" in first["text"])
+    check("an answer that writes the handoff at its end: the handoff goes", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "리뷰어", "기획자"] and len(confirms(n)) == 1 and first["text"].endswith("_→ 리뷰어에게 넘김_") and "_제어 줄 확인: 의도한 넘김임._" in first["text"])
     check("the session goes on from the confirmation's session id", engine.STATE["sessions"].get(f"{thread}|기획자") == confirms(n)[0]["sid"] == calls()[n]["sid"])
     (ROOT / "confirm.txt").write_text("리뷰어만.\nHANDOFF: 리뷰어")
     n = len(calls())
     url, thread = await start("MIDTAIL 앞 메시지 끝의 넘김")
     await until(lambda: idle() and len(by().get(thread, {}).get("entries", [])) >= 3)
     asked = confirms(n)
-    check("a handoff ending a message before the last is asked about even when the last message is a handoff only", len(asked) == 1 and "HANDOFF: 연구원" in asked[0]["prompt"] and "HANDOFF: 리뷰어" not in asked[0]["prompt"] and [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "리뷰어"])
+    check("a handoff ending a message before the last is asked about even when the last message is a handoff only", len(asked) == 1 and "HANDOFF: 연구원" in asked[0]["prompt"] and "HANDOFF: 리뷰어" not in asked[0]["prompt"] and [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "리뷰어", "기획자"])
     (ROOT / "confirm.txt").write_text("의도한 넘김임.\nHANDOFF: 리뷰어")
     (ROOT / "confirmslow").write_text("")
     n = len(calls())
@@ -896,7 +919,7 @@ async def live_and_stop():
     url, thread = await start("MIDASK 끝 아닌 질문")
     await until(lambda: idle() and len(by().get(thread, {}).get("entries", [])) >= 3)
     first = by()[thread]["entries"][1]
-    check("a question in the middle of the last message: asked once, the answer decides (the handoff, no question)", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "연구원"] and len(confirms(n)) == 1 and first["stored"] != "질문" and "사용자 확인 필요" not in first["text"])
+    check("a question in the middle of the last message: asked once, the answer decides (the handoff, no question)", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "연구원", "기획자"] and len(confirms(n)) == 1 and first["stored"] != "질문" and "사용자 확인 필요" not in first["text"])
     (ROOT / "confirm.txt").write_text("HANDOFF: 연구원\n설명을 덧붙임")
     n = len(calls())
     url, thread = await start("MIDASK 답도 어긋남")
@@ -915,14 +938,14 @@ async def live_and_stop():
     finally:
         core.run_claude = real
     first = by()[thread]["entries"][1]
-    check("a confirmation that raises: the reply's own end decides, the turn ends normally", [c["role"] for c in calls()[n:]] == ["기획자", "연구원"] and "_제어 줄 확인 실패" in first["text"])
+    check("a confirmation that raises: the reply's own end decides, the turn ends normally", [c["role"] for c in calls()[n:]] == ["기획자", "연구원", "기획자"] and "_제어 줄 확인 실패" in first["text"])
     (ROOT / "confirmfail").write_text("")
     n = len(calls())
     url, thread = await start("MIDASK 확인 실패")
     await until(lambda: idle() and len(by().get(thread, {}).get("entries", [])) >= 3)
     first = by()[thread]["entries"][1]
     (ROOT / "confirmfail").unlink()
-    check("a failed confirmation: the reply's own end decides, and the turn ends normally", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "연구원"] and first["speaker"] == "기획자" and first["stored"] != "질문" and first["text"].startswith("본문\n이어서") and "_제어 줄 확인 실패" in first["text"])
+    check("a failed confirmation: the reply's own end decides, and the turn ends normally", [c["role"] for c in calls()[n:]] == ["기획자", "기획자", "연구원", "기획자"] and first["speaker"] == "기획자" and first["stored"] != "질문" and first["text"].startswith("본문\n이어서") and "_제어 줄 확인 실패" in first["text"])
     n = len(calls())
     url, thread = await start("CODEHAND 코드 속 넘김")
     await until(idle)
@@ -931,7 +954,7 @@ async def live_and_stop():
     try:
         url, thread = await start("ITALIC 기울임 끝")
         await until(lambda: "경과" in engine.STATUS.get((thread, "기획자"), ""))
-        block = await agent_block(url, "기획자")
+        block = await live_part(url, "기획자")
         check("after a quiet spell the status line shows the time taken, in the block's first line", "작업 중... 0분" in block.split('<div class="body', 1)[0] and "_" not in engine.STATUS[(thread, "기획자")])
     finally:
         core.HEARTBEAT = beat
@@ -941,7 +964,7 @@ async def live_and_stop():
     full = "초안을 쓰는 중 도구 전 글\n\n```py\na = 1\n```\n\n둘째\n\n```sh\necho 2\n```\n끝"
     url, thread = await start("TOOLDONE 끝나는 도구 사이")
     await until(lambda: "끝" in engine.LIVE.get(thread, {}).get("기획자", ""))
-    block = await agent_block(url, "기획자")
+    block = await live_part(url, "기획자")
     check("live: the messages before and after a tool call, code fences cut between pieces, drawn as the reply will be", engine.LIVE[thread]["기획자"] == full and mdhtml.render(full) in block and block.count('<pre class="code">') == 2)
     await until(idle)
     entry = by()[thread]["entries"][-1]
@@ -1003,7 +1026,7 @@ async def cards():
     check("rejecting the plan is a denial for the agent", "계획 deny" in by()[thread]["entries"][-1]["text"])
     url, thread = await start("NEEDBASH 해 줘")
     ts, card = await card_of(thread)
-    check("a tool outside the allowed ones asks the user, with what it would run", card["text"] == "권한 요청" and "Bash" in card["blocks"][0]["text"]["text"] and "ls /" in card["blocks"][0]["text"]["text"])
+    check("a tool outside the allowed ones asks the user, with what it would run", card["text"] == "권한 요청" and "Monitor" in card["blocks"][0]["text"]["text"] and "git push" in card["blocks"][0]["text"]["text"])
     uid = card["blocks"][1]["block_id"].split("|")[0]
     await post(url + "/act", {"card": ts, "press": f"{uid}|perm|perm_allow|allow"})
     await until(lambda: engine.view(thread)["cards"] and engine.view(thread)["cards"][0][0] != ts)
@@ -1023,6 +1046,9 @@ async def cards():
     await post(url + "/stop")
     await until(idle)
     check("stopping closes the card", not engine.view(thread)["cards"] and by()[thread]["status"] == "완료")
+    _, thread = await start("SAFEBASH 실행")
+    await until(idle)
+    check("web auto-allows file ops anywhere and safe shell tools without a card", "자동 allow allow allow allow allow" in by()[thread]["entries"][-1]["text"] and not engine.view(thread)["cards"])
 
 
 async def steps_and_files():
@@ -1170,7 +1196,12 @@ async def interrupting():
     halt = [e for e in entries if e["summary"] == "(끼어들기로 멈춤)"]
     reply = next(e for e in entries if e["speaker"] == "기획자" and e["targets"] == ["연구원"] and "turn2" in e["text"])
     check("STOP with HANDOFF stops that agent now and hands it the new order in its own session", [e["speaker"] for e in halt] == ["연구원"] and "절반쯤 썼음" in halt[0]["text"] and again is not first and again["sid"] == first["sid"] and "--resume" in again["args"] and "LEADRESTART" in again["prompt"] and not running("연구원"))
-    check("the STOP line is not left in the lead's reply", "STOP:" not in reply["text"] and entries[-1]["speaker"] == "연구원" and by()[re_tid]["status"] == "완료")
+    check("the STOP line is not left in the lead's reply", "STOP:" not in reply["text"] and entries[-1]["speaker"] in ("연구원", "기획자") and by()[re_tid]["status"] == "완료")
+    cut = next((k for k, e in enumerate(entries) if e["speaker"] == "사용자" and "끼어들기 시점에 실행 중인 작업" in e["text"]), None)
+    if cut is not None:
+        code, raw, _ = await get(re_url + f"/raw?m={cut}")
+        check("the copy of an interrupting message holds what the user typed, not the running-work list", code == 200 and "LEADRESTART" in raw and "계속 실행 중" not in raw and "끼어들기 시점" not in raw)
+        check("a search for words of the running-work list finds no interrupting message", not board.search([by()[re_tid]], "실행 중인 작업"))
 
     two, tid = await start("@연구원 @리뷰어 TARDY 둘이 같이")
     await until(lambda: len([n for n, w in engine.LIVE.get(tid, {}).items() if "절반쯤" in w]) == 2)
@@ -1190,8 +1221,8 @@ async def interrupting():
     await post(af_url + "/say", {"text": "LEADAFTER 끝나면 이것도", "interrupt": "1"})
     await until(idle, 15)
     entries = by()[af_tid]["entries"]
-    turns = [c for c in calls() if c["role"] == "연구원" and c["sid"] == calls()[-1]["sid"]]
-    check("HANDOFF to a running agent waits for its turn, then gives it the new order", not any(e["summary"] == "(끼어들기로 멈춤)" for e in entries) and [e["speaker"] for e in entries if e["speaker"] == "연구원"] == ["연구원", "연구원"] and calls()[-1]["role"] == "연구원" and "LEADAFTER" in calls()[-1]["prompt"] and len(turns) == 2)
+    turns = [c for c in calls() if c["role"] == "연구원" and c["sid"] == [x for x in calls() if x["role"] == "연구원"][-1]["sid"]]
+    check("HANDOFF to a running agent waits for its turn, then gives it the new order", not any(e["summary"] == "(끼어들기로 멈춤)" for e in entries) and [e["speaker"] for e in entries if e["speaker"] == "연구원"] == ["연구원", "연구원"] and "LEADAFTER" in [c for c in calls() if c["role"] == "연구원"][-1]["prompt"] and len(turns) == 2)
 
     q_url, q_tid = await start("@연구원 NAP 짧게")
     await until(lambda: "연구원" in engine.LIVE.get(q_tid, {}))
@@ -1260,12 +1291,12 @@ async def interrupting():
     await until(idle)
     held_url, held_tid = await start("ONELINE 한 줄 답")
     await until(idle)
-    await post(held_url + "/say", {"text": "TARDY 이어서"})
-    await until(lambda: "절반쯤" in engine.LIVE.get(held_tid, {}).get("연구원", ""))
+    await post(held_url + "/say", {"text": "SLOW 이어서"})
+    await until(lambda: "초안을 쓰는 중" in engine.LIVE.get(held_tid, {}).get("기획자", ""))
     await post(held_url + "/stop")
     await until(idle)
     shown = json.loads((await get(held_url + "/live"))[1])["html"]
-    check("after a stop the last real reply is still shown as written, not the stop record", shown.count('class="body md"') == 1 and 'class="body">(중단됨)</div>' in shown and shown.index('class="body md"') < shown.index("(중단됨)"))
+    check("after a stop the last real reply is still shown as written, the stop record after it", "<p>네</p>" in shown and "(중단됨)" in shown and shown.rindex("<p>네</p>") < shown.index("(중단됨)"))
     three, tid3 = await start("TARDY 그냥 중단")
     await until(lambda: "절반쯤" in engine.LIVE.get(tid3, {}).get("연구원", ""))
     await post(three + "/stop")
@@ -1295,7 +1326,7 @@ async def made_files():
     url, thread = await start("WRITES PAUSE 파일을 만들고 고쳐 줘")
     await until(lambda: len(engine.view(thread)["files"]) == 2)
     live = json.loads((await get(url + "/live"))[1])
-    part = await agent_block(url, "기획자")
+    part = await live_part(url, "기획자")
     check("a file shows up as a button the moment a tool has written it", [f["name"] for f in engine.view(thread)["files"]] == ["made.md", "edited.txt"] and f'href="{url}?f=0"' in part and "edited.txt" in part)
     await until(idle)
     files, t = engine.view(thread)["files"], by()[thread]
@@ -1499,20 +1530,20 @@ async def branching():
     before, log = by()[thread], next((ROOT / "logs" / "general").glob(f"*_{thread}.md"))
     kept = log.read_text(encoding="utf-8")
     page = (await get(url))[1]
-    check("every message of a session can be branched from its menu, with no branch icon on it", page.count('data-web="1"') == len(before["entries"]) == 5 and f'action="{url}/branch"' not in page and "icon branch" not in page)
+    check("every message shown in the talk can be branched from its menu, with no branch icon on it", page.count('data-web="1"') == 5 and len(before["entries"]) == 6 and f'action="{url}/branch"' not in page and "icon branch" not in page)
     code, _, where = await post(url + "/branch", {"index": "2"})
     new = where.rsplit("_", 1)[1] if where else ""
     branched = by().get(new)
     check("a branch is a new session holding the talk up to the message", code == 303 and new != thread and branched and branched["web"] and [e["text"] for e in branched["entries"]] == [e["text"] for e in before["entries"][:3]])
     check("the steps behind the copied replies came along", branched and branched["steps"].keys() == {k for k in before["steps"] if k < 3})
-    check("the session it came from is untouched", log.read_text(encoding="utf-8") == kept and [e["text"] for e in by()[thread]["entries"]] == [e["text"] for e in before["entries"]] and len(store.STATE["threads"][thread]) == 5)
+    check("the session it came from is untouched", log.read_text(encoding="utf-8") == kept and [e["text"] for e in by()[thread]["entries"]] == [e["text"] for e in before["entries"]] and len(store.STATE["threads"][thread]) == 6)
     old = {c["sid"] for c in calls() if "분기할 세션" in c["prompt"]}
     await post(where + "/say", {"text": "분기에서 이어서"})
     await until(idle)
     last = next(c for c in calls() if "분기에서 이어서" in c["prompt"])
     check("in the branch the agent starts afresh with the copied talk, its own replies included, and nothing after the message", "--resume" not in last["args"] and last["sid"] not in old and "분기할 세션" in last["prompt"] and "기획자 turn1" in last["prompt"] and "연구원 turn1" in last["prompt"] and "남지 않을" not in last["prompt"] and "분기에서 이어서" in last["prompt"])
     check("the original goes on in its own agent session", "분기에서 이어서" not in "".join(e["text"] for e in by()[thread]["entries"]))
-    refused = [(await post(url + "/branch", {"index": i}))[0] for i in ("5", "-1", "x", "")]
+    refused = [(await post(url + "/branch", {"index": i}))[0] for i in ("6", "-1", "x", "")]
     check("a message that is not there cannot be branched from", refused == [400] * 4)
     check("a Slack session cannot be branched", (await post("/t/" + quote("연구") + "/2026-11-27_100.1/branch", {"index": "0"}))[0] == 404)
     check("a branch asked from another site is refused", (await post(url + "/branch", {"index": "0"}, origin="http://evil.example"))[0] == 403)
@@ -1524,22 +1555,22 @@ async def editing():
     await until(idle)
     await post(url + "/say", {"text": "WRITES NEEDUSER 지워질 지시 SECRETWORD"})
     await until(idle)
-    await post(url + "/dismiss", {"answers": "4:1"})
+    await post(url + "/dismiss", {"answers": "5:1"})
     before = by()[thread]
-    check("the talk to edit is as expected", [e["speaker"] for e in before["entries"]] == ["사용자", "기획자", "연구원", "사용자", "기획자"] and engine.view(thread)["files"])
+    check("the talk to edit is as expected", [e["speaker"] for e in before["entries"]] == ["사용자", "기획자", "연구원", "기획자", "사용자", "기획자"] and engine.view(thread)["files"])
     page = (await get(url))[1]
     check("only messages of mine have a hidden edit form holding the original, opened from the menu; no edit icon", page.count(f'action="{url}/edit"') == 2 and "icon edit" not in page and "WRITES NEEDUSER 지워질 지시 SECRETWORD</textarea>" in page)
     old = {c["sid"] for c in calls() if "고칠 세션" in c["prompt"]}
-    code, _, where = await post(url + "/edit", {"index": "3", "text": "고친 지시", "was": was(thread, 3)})
+    code, _, where = await post(url + "/edit", {"index": "4", "text": "고친 지시", "was": was(thread, 4)})
     await until(idle)
     t, log = by()[thread], next((ROOT / "logs" / "general").glob(f"*_{thread}.md"))
-    check("the edited message takes its place and the work goes on from it", code == 303 and where == url and [e["speaker"] for e in t["entries"]] == ["사용자", "기획자", "연구원", "사용자", "기획자"] and t["entries"][3]["text"] == "고친 지시")
+    check("the edited message takes its place and the work goes on from it", code == 303 and where == url and [e["speaker"] for e in t["entries"]] == ["사용자", "기획자", "연구원", "기획자", "사용자", "기획자"] and t["entries"][4]["text"] == "고친 지시")
     check("nothing of what came after is left in the log, the trace, the transcript or the files", "SECRETWORD" not in log.read_text(encoding="utf-8") and "made.md" not in log.with_name(log.name + ".trace").read_text(encoding="utf-8")
           and "SECRETWORD" not in json.dumps(store.STATE["threads"][thread], ensure_ascii=False) and engine.view(thread)["files"] == [] and engine.G["dismissed"].get(thread) == [])
     last = next(c for c in calls() if "고친 지시" in c["prompt"])
     check("the agent starts afresh from the kept talk: the dropped part never reaches it", "--resume" not in last["args"] and last["sid"] not in old and "SECRETWORD" not in last["prompt"] and "고칠 세션" in last["prompt"] and "연구원 turn1" in last["prompt"])
-    refused = [(await post(url + "/edit", fields))[0] for fields in ({"index": "1", "text": "남의 말"}, {"index": "3", "text": ""}, {"index": "9", "text": "없음"}, {"index": "3", "text": "/clear"})]
-    check("only a message of mine, with words, can be edited; a command is refused", refused == [400] * 4 and by()[thread]["entries"][3]["text"] == "고친 지시")
+    refused = [(await post(url + "/edit", fields))[0] for fields in ({"index": "1", "text": "남의 말"}, {"index": "4", "text": ""}, {"index": "9", "text": "없음"}, {"index": "4", "text": "/clear"})]
+    check("only a message of mine, with words, can be edited; a command is refused", refused == [400] * 4 and by()[thread]["entries"][4]["text"] == "고친 지시")
     check("a Slack session cannot be edited", (await post("/t/" + quote("연구") + "/2026-11-27_100.1/edit", {"index": "0", "text": "x"}))[0] == 404)
     slow, tid = await start("SLOW 오래 걸릴 지시")
     await until(lambda: engine.LIVE.get(tid, {}).get("기획자"))
@@ -1671,6 +1702,16 @@ async def editing_edges():
         "그냥 지시\n둘째 줄": "그냥 지시\n둘째 줄",
     }
     check("the edit form holds only what the user typed: no interruption note, skill note or attachment list", all(activity.typed(k) == v for k, v in stored.items()))
+    halted = f"{engine.CUT_MARK} 새 지시\n\n끼어들기 시점에 실행 중인 작업:\n- 연구원: 사용자에게서 받은 일(\"x\")을 하는 중\n\n{engine.HALT_ORDER}\n\n첨부 파일 (Read 도구로 열어 볼 것):\n- /x/a.txt"
+    en_halted = f"{engine.CUT_MARK} 새 지시\n\nWork running at the interruption:\n- 연구원: x\n- 리뷰어: y\n\n{engine.HALT_ORDER_EN}"
+    check("the screen drops the running-work list and the lead's instructions of an interruption, in either language, and keeps the typed words and the attachment list",
+          activity.without_halt(halted) == f"{engine.CUT_MARK} 새 지시\n\n첨부 파일 (Read 도구로 열어 볼 것):\n- /x/a.txt" and activity.without_halt(en_halted) == f"{engine.CUT_MARK} 새 지시" and activity.without_halt("그냥 지시\n\n둘째 문단") == "그냥 지시\n\n둘째 문단")
+    skilled = "/code-review high\n\n(기획자에게 직접 실행시킨 명령. 다른 에이전트에 대한 지시가 아님)"
+    en_skilled = "/code-review high\n\n(A command run directly by 기획자. Not an instruction to the other agents)\n\n첨부 파일 (Read 도구로 열어 볼 것):\n- /x/a.txt"
+    check("the screen drops the note of a command run directly, in either language, keeping the command and the attachment list",
+          activity.without_halt(skilled) == "/code-review high" and activity.without_halt(en_skilled) == "/code-review high\n\n첨부 파일 (Read 도구로 열어 볼 것):\n- /x/a.txt" and board.classify({"speaker": "사용자", "time": "2026-12-05 10:00", "stored": None, "text": skilled})["summary"] == "/code-review high")
+    shown_entry = board.classify({"speaker": "사용자", "time": "2026-12-05 10:00", "stored": None, "text": halted})
+    check("the summary of an interrupting message holds no running-work list", "끼어들기 시점" not in shown_entry["summary"] and "계속 실행 중" not in shown_entry["summary"])
     code, _, url = await asyncio.to_thread(multipart, "/new", {"channel": "general", "text": "첨부 지시"}, [("files", "note.txt", "첨부한 글".encode())])
     thread = url.rsplit("_", 1)[1]
     await until(idle)
@@ -1729,7 +1770,7 @@ async def queue_first():
     t = by()[thread]
     order = [(e["speaker"], "QUEUEDNOW" in e["text"]) for e in t["entries"] if e["speaker"] != "정리"]  # the closing record may follow a long chain
     check("a message sent during a chain waits only for the running turn, then goes before the handoffs left",
-          queued == ["QUEUEDNOW 먼저 처리할 말"] and order == [("사용자", False), ("기획자", False), ("사용자", True), ("기획자", False), ("연구원", False), ("리뷰어", False)])
+          queued == ["QUEUEDNOW 먼저 처리할 말"] and order == [("사용자", False), ("기획자", False), ("사용자", True), ("기획자", False), ("연구원", False), ("리뷰어", False), ("기획자", False)])
     lead = [c for c in calls() if c["role"] == "기획자" and "QUEUEDNOW" in c["prompt"]]
     check("the lead answers the waiting message in its own turn", len(lead) == 1)
     check("the handoffs held back run afterwards, once each, and nothing stays held", [c["role"] for c in calls() if "RELAY" in c["prompt"]][-2:] == ["연구원", "리뷰어"] and not core.HELD.get(thread))
@@ -1945,7 +1986,7 @@ async def importing():
     check("the agent goes on in its Slack session, in the same folder, reading only what is new", last["role"] == "기획자" and last["args"][last["args"].index("--resume") + 1] == "sl-a" and last["cwd"] == str(other) and last["prompt"] == "[사용자] 웹에서 이어서" and last["args"][last["args"].index("--model") + 1] == "opus")
     await post(url + "/say", {"text": "@연구원 처음부터 봐 줘"})
     await until(idle)
-    last = calls()[-1]
+    last = [c for c in calls() if c["role"] == "연구원"][-1]
     check("an agent whose session could not be kept starts anew and is handed the talk so far", last["role"] == "연구원" and "--resume" not in last["args"] and "슬랙에서 시작한 일" in last["prompt"] and "웹에서 이어서" in last["prompt"])
     slack["threads"]["200.1"].append(["사용자", "슬랙에서 더 쓴 말"])
     slack["threads"]["200.3"].append(["기획자", "슬랙에서 더 한 답"])
@@ -2007,7 +2048,7 @@ async def twins():
     second = json.loads((await get(url + "/live?h=" + ",".join(h for _, h, _ in first["items"])))[1])
     fresh = [(key, part) for key, _, part in second["items"] if part]
     same = by()[thread]["entries"]
-    check("two messages that read the same in the same minute are two parts, each sent", same[0]["text"] == same[2]["text"] and same[1]["text"] == same[3]["text"] and [key for key, _ in fresh] == ["m1", "m2", "m3"] and len({h for _, h, _ in second["items"]}) == len(second["items"]))
+    check("two messages that read the same in the same minute are two parts, each sent", same[0]["text"] == same[2]["text"] and same[1]["text"] == same[3]["text"] and [key for key, _ in fresh] == ["m2", "m3"] and len({h for _, h, _ in second["items"]}) == len(second["items"]))
     page = (await get(url))[1]
     check("the page and the live channel agree on the hash of every part", re.findall(r'data-k="([^"]+)" data-h="([^"]+)"', page) == [(key, h) for key, h, _ in second["items"]])
 
@@ -2506,10 +2547,11 @@ async def sidebar_groups():
     """Every topic lists its sessions in the sidebar under a fold; the one being looked at is open and marked."""
     t = by()
     page = (await get(t["100.3"]["url"]))[1]
-    group = lambda name: re.search(r'<div class="tg([^"]*)" data-topic="%s" data-shut="(\d)">(.*?)</div></div>(?=<div class="tg|<details)' % re.escape(name), page, re.S)
+    group = lambda name: re.search(r'<div class="tg([^"]*)" data-topic="%s" data-shut="(\d)"(?: data-all="1")?>(.*?)</div></div>(?=<div class="tg|<details)' % re.escape(name), page, re.S)
     here, other = group("general"), group("연구")
     check("each topic is a fold holding its sessions, other topics' sessions too", bool(here and other) and t["100.1"]["url"] in other.group(3) and t["100.4"]["url"] in here.group(3))
-    check("the topic being looked at starts open, the others start shut", bool(here and other) and here.group(1) == "" and here.group(2) == "0" and other.group(1) == " shut" and other.group(2) == "1")
+    check("the topic being looked at starts open, the others start shut", bool(here and other) and here.group(1) in ("", " all") and here.group(2) == "0" and other.group(1) == " shut" and other.group(2) == "1")
+    check("the open session past the 5 latest of its topic shows the whole list", "showall" in here.group(3) and here.group(1) == " all") if here else None
     check("each topic has a button that folds it", bool(here and other) and '<button class="fold" type="button"' in here.group(3) and '<button class="fold" type="button"' in other.group(3))
     check("the open session and its topic are both marked", f'class="it sub on" href="{t["100.3"]["url"]}"' in page and re.search(r'class="it topic[^"]* on" draggable="true" data-topic="general"', page) is not None)
     listing = (await get("/?topic=" + quote("연구")))[1]
@@ -2554,10 +2596,31 @@ async def usage_corner():
     shown = [(await get(p))[1] for p in ("/", "/?topic=general", "/skills", url)]
     side = json.loads((await get(url + "/live"))[1])["side"]
     check("every page and the live sidebar carry the usage at the bottom of the sidebar", all('<div class="usage">usage</div></div>' in s for s in [*shown, side]))
+    agy_5h = dt.datetime.fromisoformat("2099-12-04T10:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
+    agy_week = dt.datetime.fromisoformat("2099-12-11T05:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
+    agy_py = ROOT / "fake_agy.py"
+    agy_py.write_text(
+        'import json\nprint(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.858379, "reset_time": "2099-12-11T05:03:16Z"}, {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2099-12-04T10:03:16Z"}]}]}}}), flush=True)\n',
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        agy_bin = ROOT / "fake_agy.cmd"
+        agy_bin.write_text(f'@"{sys.executable}" "{agy_py}" %*\r\n', encoding="utf-8")
+    else:
+        agy_bin = ROOT / "fake_agy"
+        agy_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{agy_py}" "$@"\n', encoding="utf-8")
+        agy_bin.chmod(0o755)
+    try:
+        store.AGY = str(agy_bin)
+        await web.refresh_usage()
+        want_both = f"Claude Code: usage / Gemini: 주간 사용량: 14% · 초기화 {agy_week} / 5시간 사용량: 25% · 초기화 {agy_5h}"
+        check("refresh_usage shows both Claude Code and Gemini when agy is available", web.pages.USAGE == want_both and f'<div class="usage">{want_both}</div></div>' in (await get("/"))[1])
+    finally:
+        store.AGY = None
     web.pages.USAGE = "<b>50%</b>"
     check("the usage text is escaped", "&lt;b&gt;50%&lt;/b&gt;" in (await get("/"))[1])
     check("the costly call has its own slow clock, not the 2-second page refresh", web.USAGE_EVERY >= 60)
-    check("the corner stays in view and does not cover the input box", ".side .usage {" in web.pages.CSS and "position:sticky" in web.pages.CSS.split(".side .usage {")[1].split("}")[0])
+    check("the corner stays in view and does not cover the input box", ".side .sidedock {" in web.pages.CSS and "position:sticky" in web.pages.CSS.split(".side .sidedock {")[1].split("}")[0])
     home = (await get("/"))[1]
     menu = re.search(r'<details class="settings[^"]*"><summary[^>]*>설정</summary>(.*?)</details>', home)
     inside = menu.group(1) if menu else ""
@@ -2645,7 +2708,7 @@ async def summaries():
         return await agent_block(url, name)
     await until(lambda: "초안을 쓰는 중" in (engine.LIVE.get(thread, {}).get("연구원") or ""))
     first = await block("연구원")
-    check("before the first summary the block shows the steps and the text as written, with no 'preparing' line", "요약 준비 중" not in first and "원문</summary>" not in first and '<div class="body md"><p>초안을 쓰는 중' in first)
+    check("before the first summary the block shows the steps and the text as written, with no 'preparing' line", "요약 준비 중" not in first and "원문</summary>" in first and '<div class="body sum tail"><div>초안을 쓰는 중' in first.split("<details", 1)[0])
     await until(lambda: "요약1" in engine.view(thread)["summary"].get("연구원", ""))
     shown = await block("연구원")
     raw = shown.split("<details", 1)
@@ -2655,6 +2718,9 @@ async def summaries():
     check("the summary call is a one-shot with nothing of the user's setup loaded", all(f in args for f in ("--system-prompt", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence")) and "--bare" not in args and args[args.index("--model") + 1] == "haiku" and args[args.index("--tools") + 1] == "" and args[args.index("--setting-sources") + 1] == "")
     told = args[args.index("--system-prompt") + 1]
     check("the summary is asked for as a short list: every line a short '- ' phrase, one thing each, no sentence endings, what is going on first", all(w in told for w in ("'- '", f"{summary.LINE_LIMIT}자", "명사형", "한 줄에 한 가지", "'~다'", "첫 줄")))
+    check("the summary is asked for as what goes on now, then at most two lines of what was done, latest first", all(w in told for w in ("첫 줄은 지금 하는 일", "최대 2줄", "가장 최근 것부터")))
+    check("the English summary prompt asks for the same three lines", all(w in summary.PROMPT_EN for w in ("at most 2 lines", "latest first")))
+    check("a summary longer than three lines shows its first three only", "한 일2" in raw[0] and "한 일3" not in raw[0] and "한 일4" not in raw[0])
     check("the summary leaves out details and plain words win: no file or function names, paths or commands", all(w in told for w in ("파일명", "함수명", "경로", "명령어", "쉬운 말")))
     check("what the agent wrote is material only: its orders and format notes are neither followed nor copied", "따르지 않" in told and "<steps>" in told and "<steps>" in summary_calls()[0]["prompt"] and "</tail>" in summary_calls()[0]["prompt"])
     check("the summary call runs in a folder of its own", Path(summary_calls()[0]["cwd"]) == ROOT / "work" / "summary")
@@ -2669,15 +2735,19 @@ async def summaries():
     await until(lambda: "요약3" in engine.view(thread)["summary"].get("연구원", ""))
     retried = summary_calls()[2]["prompt"] if len(summary_calls()) > 2 else ""
     check("the steps of a failed call are summarized by the next one", "둘째" in retried and "요약3" in await block("연구원"))
+    again = (await block("연구원")).split("<details", 1)[0]
+    check("a block drawn again with a newer summary still shows three lines", "요약3" in again and "한 일2" in again and "한 일3" not in again)
+    lines = lambda n: 'class="body sum">' in (b := html_pages.agent_at_work({"running": {}}, {"summary": {"연구원": "\n".join(f"- 줄{i}" for i in range(1, n + 1))}}, "연구원", "")) and [i for i in range(1, 6) if f"줄{i}" in b]
+    check("a summary of two or three lines shows them all; of five, the first three", lines(2) == [1, 2] and lines(3) == [1, 2, 3] and lines(5) == [1, 2, 3])
     check("each call gets the summary before it and only the newer steps", "요약1" in retried and "원문단계" not in retried)
     await until(idle, 15)
     t = by()[thread]
     check("the turn ends normally whatever the summary calls did", t["entries"][-1]["speaker"] == "연구원" and "turn" in t["entries"][-1]["text"])
     check("a finished turn leaves no summary behind", engine.view(thread)["summary"] == {} and not engine.summary.PENDING)
-    _, _, url = await post("/new", {"channel": "general", "text": "SLOW 요약 없는 에이전트"})
+    _, _, url = await post("/new", {"channel": "general", "text": "@리뷰어 SLOW 요약 없는 에이전트"})
     thread = url.rsplit("_", 1)[1]
-    await until(lambda: engine.LIVE.get(thread, {}).get("기획자"))
-    plain = await block("기획자")
+    await until(lambda: engine.LIVE.get(thread, {}).get("리뷰어"))
+    plain = await block("리뷰어")
     check("an agent not summarized keeps its live block as it was", '<div class="body md"><p>초안을 쓰는 중' in plain and "요약" not in plain and len(summary_calls()) == 3)
     await post(url + "/stop")
     await until(idle)
@@ -2698,6 +2768,51 @@ async def summaries():
     await until(idle)
 
 
+async def lead_in_talk():
+    """The talk holds the user and the lead only: the lead's answer streams in the talk as written, with no 'at work' block for it;
+    the other agents stay out of the talk, in the flow, and keep their 'at work' block above the input box."""
+    (ROOT / "grow").unlink(missing_ok=True)
+    _, _, url = await post("/new", {"channel": "general", "text": "LEADGROW 길게 답하기"})
+    thread = url.rsplit("_", 1)[1]
+    lead_live = lambda: engine.LIVE.get(thread, {}).get("기획자") or ""
+    look = lambda data: {k: part for k, _, part in data["items"]}
+    await until(lambda: "x = 1" in lead_live())
+    first = json.loads((await get(url + "/live"))[1])
+    one = look(first).get("live-기획자") or ""
+    check("the lead's answer being written is in the talk, after the user's message", "초안을 쓰는 중" in one and [k for k, _, _ in first["items"]][-1] == "live-기획자" and "LEADGROW" in look(first)["m0"])
+    check("an open code block of the lead's answer is drawn as code already", '<pre class="code">x = 1' in one)
+    check("no 'at work' block for the lead above the input box", "기획자</b> 작업 중" not in first["working"] and "초안을 쓰는 중" not in first["working"] and 'data-agent="기획자"' not in first["working"] and not first["working"])
+    check("while the lead works, the live message in the talk marks it so the empty input box still turns into a stop button", 'class="msg live"' in one and 'class="pulse"' in one)
+    (ROOT / "grow").touch()
+    await until(lambda: "y = 2" in lead_live())
+    second = json.loads((await get(url + "/live?v=" + first["v"]))[1])
+    two = look(second).get("live-기획자") or ""
+    check("the answer grows in place: the same part, what was shown still its beginning", '<pre class="code">x = 1\ny = 2' in two and two.index("초안을 쓰는 중") < two.index("y = 2") and len(two) > len(one))
+    await until(idle)
+    done = json.loads((await get(url + "/live"))[1])
+    check("once finished, the answer is a message of the talk and the live part is gone", "live-기획자" not in look(done) and "y = 2" in done["html"] and not done["working"])
+    (ROOT / "grow").unlink()
+    _, _, url = await post("/new", {"channel": "general", "text": "LEADAFTER 넘기는 일"})
+    thread = url.rsplit("_", 1)[1]
+    await until(idle)
+    t = by()[thread]
+    speakers = [e["speaker"] for e in t["entries"]]
+    talk = json.loads((await get(url + "/live"))[1])
+    keys = [k for k, _, _ in talk["items"] if k.startswith("m")]
+    flow = (await get(url + "?tab=flow"))[1]
+    check("another agent's reply is not in the talk; the user's and the lead's are", "연구원" in speakers and keys == [f"m{i}" for i, s in enumerate(speakers) if s in ("사용자", "기획자")] and "연구원" not in talk["html"].replace("→ 연구원", ""))
+    check("another agent's reply is in the flow", "<b>연구원</b>" in flow and flow.count('<a class="frow"') == len(speakers))
+    at = speakers.index("연구원")
+    check("another agent's reply still opens in the panel from the flow", "turn" in (await get(url + f"?tab=flow&m={at}"))[1].split('class="pane"')[1])
+    _, _, url = await post("/new", {"channel": "general", "text": "@연구원 TARDY 오래 걸리는 일"})
+    thread = url.rsplit("_", 1)[1]
+    await until(lambda: "절반쯤" in (engine.LIVE.get(thread, {}).get("연구원") or ""))
+    data = json.loads((await get(url + "/live"))[1])
+    check("another agent at work keeps its block above the input box, not in the talk", "<b>연구원</b> 작업 중" in data["working"] and "live-연구원" not in look(data) and "절반쯤" not in data["html"])
+    await post(url + "/stop")
+    await until(idle)
+
+
 async def live_answer():
     """A summarized agent writing its answer: the answer streams in the live block as written, whatever the summary calls do."""
     async def block(url, name):
@@ -2707,24 +2822,24 @@ async def live_answer():
     thread = url.rsplit("_", 1)[1]
     await until(lambda: any("답변전단계" in json.dumps(s, ensure_ascii=False) for s in by().get(thread, {}).get("running", {}).get("연구원", [])))
     waiting = await block(url, "연구원")
-    check("between a step and the answer, with no summary yet, the block shows the steps as they are and no 'preparing' line", "요약 준비 중" not in waiting and "답변전단계" in waiting and "원문</summary>" not in waiting)
+    check("between a step and the answer, with no summary yet, the block shows the steps as they are and no 'preparing' line", "요약 준비 중" not in waiting and "답변전단계" in waiting)
     await until(lambda: "최종 답변 첫 문단" in (engine.LIVE.get(thread, {}).get("연구원") or ""))
     shown = await block(url, "연구원")
     front = shown.split("<details", 1)[0]
-    check("a summarized agent's answer streams in front of its live block while the summary is still being made", '<div class="body md"><p>초안을 쓰는 중' in front and front.index("초안을 쓰는 중") < front.index("최종 답변 첫 문단") and not engine.view(thread)["summary"].get("연구원"))
+    check("a summarized agent's answer streams in front of its live block while the summary is still being made", '<div class="body sum tail"><div>' in front and front.index("초안을 쓰는 중") < front.index("최종 답변 첫 문단") and not engine.view(thread)["summary"].get("연구원"))
     check("the answer being written shows no 'preparing the summary' line", "요약 준비 중" not in shown)
     check("the steps before the answer stay folded under it", "답변전단계" not in front and "답변전단계" in shown)
     await until(idle, 15)
     (ROOT / "sumslow").unlink()
     t = by()[thread]
-    check("the slow summary never holds the reply back", t["entries"][-1]["speaker"] == "연구원" and "turn" in t["entries"][-1]["text"] and engine.view(thread)["summary"] == {})
+    check("the slow summary never holds the reply back", [e for e in t["entries"] if e["speaker"] == "연구원"][-1]["text"].count("turn") and engine.view(thread)["summary"] == {})
 
 
 digest_calls = lambda: [json.loads(line) for line in (ROOT / "digest_calls.jsonl").read_text().splitlines()] if (ROOT / "digest_calls.jsonl").exists() else []
 
 
 async def reply_digests():
-    """Every agent reply but the last shows a digest of the whole reply; the last one is shown as written."""
+    """Every agent reply is shown as written in the talk; the flow shows a reply's digest, its first line while it has none."""
     url, thread = await start("DIGEST 첫 질문")
     await until(idle)
     await post(url + "/say", {"text": "DIGEST 둘째 질문"})
@@ -2734,22 +2849,29 @@ async def reply_digests():
         items = json.loads((await get(url + "/live"))[1])["items"]
         return {k: html for k, _, html in items if k.startswith("m")}
 
+    async def flow():
+        """The flow page as (the picture, the rows of the list form in order of the messages)."""
+        page = (await get(url + "?tab=flow"))[1]
+        return page.split('<ol class="flow-list">')[0], re.findall(r"<li class=[^>]*>(.*?)</li>", page)
+
     entries = lambda: by()[thread]["entries"]
     replies = lambda: [i for i, e in enumerate(entries()) if e["speaker"] not in ("사용자", "봇")]
     key = lambda i: board.reply_key(entries()[i]["text"])
     await until(lambda: all(key(i) in engine.G["digests"].get(thread, {}) for i in replies()))
     shown, (first, last) = await parts(), (replies()[0], replies()[-1])
-    check("an earlier reply shows the digest of the whole reply, escaped, in place of its first line", "답변요약" in shown[f"m{first}"] and "&lt;b&gt;" in shown[f"m{first}"] and "둘째 문단 본문" not in shown[f"m{first}"])
+    check("an earlier reply is shown as written in the talk, not as its digest", 'class="body md"' in shown[f"m{first}"] and "둘째 문단 본문" in shown[f"m{first}"] and "답변요약" not in shown[f"m{first}"])
     check("the last reply is shown as written", 'class="body md"' in shown[f"m{last}"] and "둘째 문단 본문" in shown[f"m{last}"] and "답변요약" not in shown[f"m{last}"])
-    check("the user's messages are shown as before", "DIGEST 첫 질문" in shown["m0"] and "답변요약" not in shown["m0"])
+    check("the user's messages are shown as written", "DIGEST 첫 질문" in shown["m0"] and 'class="body md"' in shown["m0"] and "답변요약" not in shown["m0"])
+    picture, rows = await flow()
+    check("the flow shows each reply's digest, escaped, in place of its first line", all("답변요약" in rows[i] and "&lt;b&gt;" in rows[i] and "둘째 문단 본문" not in rows[i] for i in (first, last)))
+    check("the picture of the flow shows the digests too", picture.count("답변요약") >= len(replies()))
+    check("the user's rows of the flow stay as they were", "DIGEST 첫 질문" in rows[0] and "답변요약" not in rows[0])
+    opened = (await get(url + f"?tab=flow&m={first}"))[1].split('class="pane"')[1]
+    check("a row of the flow opens the reply as written", '<div class="md">' in opened and "둘째 문단 본문" in opened and "turn" in opened and "답변요약" not in opened)
     told = digest_calls()[-1]
     check("the digest is made from the whole reply, tagged as material", "turn" in told["prompt"] and "둘째 문단 본문" in told["prompt"] and "<reply>" in told["prompt"] and told["args"][told["args"].index("--model") + 1] == "haiku")
     saved = json.loads((ROOT / "web_state.json").read_text(encoding="utf-8"))["web"].get("digests", {})
     check("the digests are kept on disk: a restart keeps them", key(first) in saved.get(thread, {}))
-    await post(url + "/say", {"text": "DIGEST 셋째 질문"})
-    await until(idle)
-    shown, r = await parts(), replies()
-    check("when a new reply comes, the one before it turns into its digest", "답변요약" in shown[f"m{r[-2]}"] and 'class="body md"' in shown[f"m{r[-1]}"])
     (ROOT / "digestfail").touch()
     before = len(digest_calls())
     await post(url + "/say", {"text": "DIGEST 실패할 답"})
@@ -2757,25 +2879,22 @@ async def reply_digests():
     await until(lambda: len(digest_calls()) > before)
     await asyncio.sleep(0.3)
     (ROOT / "digestfail").unlink()
-    await post(url + "/say", {"text": "DIGEST 마지막 질문"})
-    await until(idle)
-    await until(lambda: key(replies()[-1]) in engine.G["digests"].get(thread, {}))
-    shown, r = await parts(), replies()
-    check("a failed digest call leaves the first line, and the turn ended normally", "둘째 문단 본문" in shown[f"m{r[-2]}"] and "답변요약" not in shown[f"m{r[-2]}"] and "turn" in entries()[r[-2]]["text"])
-    engine.G["digests"][thread].pop(key(first))  # a reply from before digests were kept
-    shown = await parts()
-    check("a reply with no digest yet shows its first line meanwhile", "둘째 문단 본문" in shown[f"m{first}"])
-    await until(lambda: key(first) in engine.G["digests"][thread])
-    shown = await parts()
-    check("a reply with no digest gets one in the background once the session is looked at", "답변요약" in shown[f"m{first}"])
+    picture, rows = await flow()
     r = replies()
-    await post(url + "/say", {"text": "DIGEST NAP 뒤이은 질문"})
-    await until(lambda: core.busy(thread))
+    check("a failed digest call leaves the first line in the flow, and the turn ended normally", "둘째 문단 본문" in rows[r[-1]] and "답변요약" not in rows[r[-1]] and "turn" in entries()[r[-1]]["text"])
+    engine.G["digests"][thread].pop(key(first))  # a reply from before digests were kept
+    picture, rows = await flow()
+    check("a reply with no digest yet shows its first line in the flow meanwhile; looking at the page asks for it", "둘째 문단 본문" in rows[first] and "답변요약" not in rows[first])
+    await until(lambda: key(first) in engine.G["digests"][thread])
+    picture, rows = await flow()
+    check("a reply with no digest gets one in the background once the session is looked at", "답변요약" in rows[first])
     shown = await parts()
-    check("once the user writes after a reply, that reply shows its digest, even while the next one is being written", core.busy(thread) and "답변요약" in shown[f"m{r[-1]}"] and 'class="body md"' not in shown[f"m{r[-1]}"])
-    await until(idle)
-    shown, r = await parts(), replies()
-    check("the last reply with no message of the user after it stays as written", 'class="body md"' in shown[f"m{r[-1]}"] and "답변요약" not in shown[f"m{r[-1]}"])
+    check("the talk never shows a digest", not any("답변요약" in html for html in shown.values()))
+    long = {"url": "/x", "pending": [], "digests": {}, "entries": [{"speaker": "연구원", "kind": "최종 응답", "targets": [], "time": "2026-12-04 10:00:00", "text": "긴 답", "summary": "긴 답"}]}
+    long["digests"][board.reply_key("긴 답")] = "- 결론은 흐름 탭에 요약을 보여주는 것\n- 본문에는 원문을 그대로 보여준다\n- 요약이 없으면 첫 줄"
+    listed, drawn = web.pages.flow_list(long), web.pages.flow_svg(long)
+    check("a digest of several lines reads as one line in the list form, whole", "결론은 흐름 탭에 요약을 보여주는 것 · 본문에는 원문을 그대로 보여준다 · 요약이 없으면 첫 줄" in listed and "- " not in listed.split("<b>")[1])
+    check("the picture cuts a long digest to fit its row", "결론은 흐름 탭에" in drawn and "…" in drawn and "요약이 없으면 첫 줄" not in drawn)
 
 
 title_calls = lambda marker: [c for c in (json.loads(line) for line in (ROOT / "title_calls.jsonl").read_text().splitlines()) if marker in c["prompt"]] if (ROOT / "title_calls.jsonl").exists() else []
@@ -2834,6 +2953,8 @@ async def approval_tokens():
 
     question = {"tool_name": "AskUserQuestion", "input": {"questions": [{"question": "q", "options": [{"label": "a"}]}]}, "tool_use_id": "toolu_x", "channel": "general", "thread": "1.1", "agent": "기획자"}
     cards = len(engine.CARDS)
+    other = await engine.decide(None, {**question, "agent": "개발자"}, None)
+    check("a question card of an agent that is not the lead is refused, and the lead is named", other["behavior"] == "deny" and "기획자" in other["message"] and len(engine.CARDS) == cards)
     check("a request without a token is denied at once", (await ask(question))["behavior"] == "deny" and len(engine.CARDS) == cards)
     check("a request with a made-up token is denied at once", (await ask({**question, "token": "guess"}))["behavior"] == "deny" and len(engine.CARDS) == cards)
     token = approvals.register({"channel": "general", "thread": "1.1", "agent": "기획자", "run": "r", "cwd": str(ROOT)})
@@ -2847,6 +2968,27 @@ async def approval_tokens():
     check("L2: a request line over 64KB still gets an answer", (await ask(big))["behavior"] == "deny")
 
 
+def tail_lines():
+    """An agent writing, before any summary: only the last summary.SHOW_LINES lines of its text show; the whole text folds under them."""
+    saved = store.SUMMARY_AGENTS
+    store.SUMMARY_AGENTS = ["연구원"]
+    def block(name, text, **extra):
+        thread = {"url": "/x", "web": True, "id": "x", "running": {name: [{"type": "tool", "name": "Bash", "input": "ls", "result": "r"}]}}
+        html = html_pages.working(thread, {"live": {name: text}, "status": {name: "작성 중..."}, "files": [], **extra})
+        return html.split('<details class="step"', 1)
+    lines = lambda n: "\n\n".join(f"줄 {i}" for i in range(n))
+    shown = lambda front: re.findall(r"줄 \d+", front)
+    for name, extra in (("연구원", {}), ("개발자", {}), ("연구원", {"replying": ["연구원"]})):
+        label = f"{name}{' replying' if extra else ''}"
+        for n, want in ((1, 1), (3, 3), (10, 3)):
+            check(f"{label}: {n} lines written show the last {want}", shown(block(name, lines(n), **extra)[0]) == [f"줄 {i}" for i in range(n - want, n)])
+        check(f"{label}: the whole text is in the fold", len(shown(block(name, lines(10), **extra)[1])) == 10)
+    check("blank and code-fence lines are not counted", shown(block("개발자", "줄 0\n```\n줄 1\n\n줄 2\n```\n줄 3")[0]) == ["줄 1", "줄 2", "줄 3"] and "```" not in block("개발자", "줄 0\n```\n줄 1")[0])
+    front = block("연구원", lines(10), summary={"연구원": "- a\n- b\n- c\n- d"})[0]
+    check("a summary keeps showing its own 3 lines", "- c" in front and "- d" not in front and "줄 9" not in front)
+    store.SUMMARY_AGENTS = saved
+
+
 async def main():
     global PORT, PUBLIC
     servers = await web.serve(["127.0.0.1"], 0, public_port=0)
@@ -2856,7 +2998,8 @@ async def main():
     scan_cache()
     markdown()
     control_lines()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, reply_digests, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    tail_lines()
+    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)

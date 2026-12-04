@@ -80,7 +80,7 @@ def agent_view(name, channel):
     else:
         note = f"역할 설명이 3000자를 넘어 여기서 편집할 수 없음. 파일을 직접 수정할 것: `{role_path(name)}`"
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": note}})
-    final = {"text": {"type": "plain_text", "text": "긴 협업의 끝에 한 번만 발언 (정리 역할)"}, "value": "final"}
+    final = {"text": {"type": "plain_text", "text": "답변을 결정 기록으로 표시 (정리 역할)"}, "value": "final"}
     checks = {"type": "checkboxes", "options": [final]}
     if not new:
         checks["options"].append({"text": {"type": "plain_text", "text": "이 에이전트 삭제"}, "value": "delete"})

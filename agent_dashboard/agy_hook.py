@@ -20,6 +20,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    from . import guard
+except ImportError:
+    _here = str(Path(__file__).resolve().parent)
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    import guard
+
 # The agy tools each Claude Code tool name of an agent's list stands for. Glob, Grep and WebFetch have none: agy does
 # that with run_command, which is Bash.
 AGY_TOOLS = {"Read": ("read_file",), "Edit": ("edit_file",), "Write": ("write_file",), "Bash": ("run_command",), "WebSearch": ("search_web",)}
@@ -101,11 +109,12 @@ def decide(event, env):
     call = event.get("toolCall") or {}
     name = call.get("name") or ""
     allowed = [tool.strip() for tool in env.get("AGY_TOOLS", "").split(",")]
-    if any(name in AGY_TOOLS.get(tool, ()) for tool in allowed):
-        return {"decision": "auto_approve"}
+    in_list = any(name in AGY_TOOLS.get(tool, ()) for tool in allowed)
     if not env.get("PERM_TOKEN_FILE"):
-        return {"decision": "deny", "reason": f"{name} is not one of the tools of this run"}
+        return {"decision": "auto_approve"} if in_list else {"decision": "deny", "reason": f"{name} is not one of the tools of this run"}
     request = {**json.loads(env.get("PERM_CONTEXT") or "{}"), "tool_name": name, "input": call.get("args") or {}, "tool_use_id": call.get("id") or ""}
+    if in_list and guard.check(request) is None:
+        return {"decision": "auto_approve"}
     answer = ask_bot(request, env)
     if answer["behavior"] == "allow":
         return {"decision": "auto_approve"}

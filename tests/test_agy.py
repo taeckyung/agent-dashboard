@@ -221,6 +221,126 @@ def model_tests():
     store.AGY, store.AGY_MODELS, store.AGY_ASKED = saved, None, 0.0
 
 
+def fake_agy_script(name, body):
+    """Cross-platform fake agy executable for tests."""
+    script = ROOT / f"{name}.py"
+    script.write_text(body, encoding="utf-8")
+    if os.name == "nt":
+        launcher = ROOT / f"{name}.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        launcher = ROOT / name
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+    return str(launcher)
+
+
+async def usage_tests():
+    import datetime as dt
+
+    at = lambda iso: dt.datetime.fromisoformat(iso).astimezone().strftime("%m/%d %H:%M %Z")
+    agy_week = at("2099-12-11T05:03:16Z")
+    agy_5h = at("2099-12-04T10:03:16Z")
+    both_line = f"주간 사용량: 14% · 초기화 {agy_week} / 5시간 사용량: 53% · 초기화 {agy_5h}"
+    sample = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.858379, "reset_time": "2099-12-11T05:03:16Z"},
+                            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.4685, "reset_time": "2099-12-04T10:03:16Z"},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.9965, "reset_time": "2026-12-11T05:04:54Z"}],
+                    },
+                ]
+            },
+        },
+    }
+    check("agy_usage_line shows Gemini weekly and 5-hour used% with reset times", engine.agy_usage_line(sample) == both_line)
+    no_reset = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 1.0}]}]}}}
+    check("agy_usage_line handles 100% remaining (0% used) without reset_time", engine.agy_usage_line(no_reset) == "주간 사용량: 0%")
+    bad_5h = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": "x"}, {"window": "weekly", "remaining_fraction": 0.5}]}]}}}
+    check("agy_usage_line keeps the weekly line when the 5-hour bucket is unusable", engine.agy_usage_line(bad_5h) == "주간 사용량: 50%")
+    order = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.25}, {"window": "weekly", "remaining_fraction": 0.5}]}]}}}
+    check("agy_usage_line puts weekly first, then 5-hour, whatever agy's order", engine.agy_usage_line(order) == "주간 사용량: 50% / 5시간 사용량: 75%")
+    epoch = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 0.5}, {"window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]}]}}}
+    check("agy_usage_line drops a reset time in the past (unused 5-hour bucket)", engine.agy_usage_line(epoch) == "주간 사용량: 50% / 5시간 사용량: 0%")
+    full_used = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": ["x", {}, {"window": "weekly", "remaining_fraction": 0.0, "reset_time": "bad"}]}]}}}
+    check("agy_usage_line skips broken buckets and handles 0% remaining (100% used)", engine.agy_usage_line(full_used) == "주간 사용량: 100%")
+    bad_payloads = [
+        None,
+        [],
+        {},
+        {"status": "ERROR", "error": "not signed in"},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Claude and GPT models", "buckets": [{"window": "weekly", "remaining_fraction": 0.5}]}]}}},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]}]}}},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": "86%"}]}]}}},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": True}]}]}}},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": -0.1}]}]}}},
+        {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "Gemini Models", "buckets": [{"window": "weekly", "remaining_fraction": 1.5}]}]}}},
+    ]
+    check("agy_usage_line rejects malformed or missing Gemini weekly payloads", all(engine.agy_usage_line(p) == "" for p in bad_payloads))
+
+    saved_agy, saved_timeout = store.AGY, engine.USAGE_TIMEOUT
+    agy_log = ROOT / "agy_usage_calls.jsonl"
+    agy_mode = ROOT / "agy_usage_mode"
+    agy_bin = fake_agy_script(
+        "fake-agy-usage",
+        f"""import json, pathlib, sys, time
+with open({str(agy_log)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+mode = pathlib.Path({str(agy_mode)!r}).read_text(encoding="utf-8")
+if mode == "ok":
+    print({json.dumps(json.dumps(sample))})
+elif mode == "text":
+    print("Error: Please sign in")
+    sys.exit(1)
+elif mode == "errjson":
+    print(json.dumps({{"status": "ERROR", "error": "not signed in"}}))
+elif mode == "empty":
+    print(json.dumps({{"status": "SUCCESS", "command": {{"data": {{"groups": []}}}}}}))
+elif mode == "hang":
+    time.sleep(5)
+""",
+    )
+    try:
+        store.AGY = None
+        check("agy_usage returns empty when agy is not configured", await engine.agy_usage() == "")
+        only_claude = await engine.cmd_usage()
+        check("cmd_usage keeps Claude-only output when agy is None", only_claude == "CLAUDE-REPLY mango" and "Gemini:" not in only_claude)
+
+        store.AGY = str(ROOT / "no-such-agy")
+        check("agy_usage returns empty when agy binary is missing", await engine.agy_usage() == "")
+        check("cmd_usage keeps Claude-only output when agy binary is missing", await engine.cmd_usage() == "CLAUDE-REPLY mango")
+
+        store.AGY = agy_bin
+        agy_mode.write_text("ok", encoding="utf-8")
+        got = await engine.agy_usage()
+        called_args = json.loads(agy_log.read_text(encoding="utf-8").splitlines()[-1])
+        check("agy_usage calls 'agy usage --json' and returns formatted Gemini weekly line", got == both_line and called_args == ["usage", "--json"])
+        both = await engine.cmd_usage()
+        check("cmd_usage combines Claude Code and Gemini when agy succeeds", both == f"Claude Code: CLAUDE-REPLY mango / Gemini: {both_line}")
+
+        for bad_mode in ("text", "errjson", "empty"):
+            agy_mode.write_text(bad_mode, encoding="utf-8")
+            check(f"agy_usage returns empty on {bad_mode} response", await engine.agy_usage() == "")
+            check(f"cmd_usage keeps Claude-only on agy {bad_mode} response", await engine.cmd_usage() == "CLAUDE-REPLY mango")
+
+        agy_mode.write_text("hang", encoding="utf-8")
+        engine.USAGE_TIMEOUT = 0.3
+        check("agy_usage returns empty on timeout without breaking cmd_usage", await engine.agy_usage() == "" and await engine.cmd_usage() == "CLAUDE-REPLY mango")
+    finally:
+        store.AGY = saved_agy
+        engine.USAGE_TIMEOUT = saved_timeout
+
+
 # --- real agy turns --------------------------------------------------------------------------------------------------
 class FakeClient:
     def __init__(self):
@@ -384,6 +504,7 @@ async def main():
     await stream_tests()
     hooks_file_tests()
     model_tests()
+    await usage_tests()
     await approvals.serve(FakeClient(), lambda text: [text])
     await hook_tests()
     await clear_tests(FakeClient())
@@ -391,6 +512,8 @@ async def main():
     if not Path(AGY_BIN).exists() or not signed_in():
         print("SKIP real agy runs: agy is not installed or not signed in", flush=True)
         return
+    live_usage = await engine.agy_usage()
+    check("real agy usage reports Gemini weekly and 5-hour quota", live_usage.startswith("주간 사용량:") and "5시간 사용량:" in live_usage)
     before = (agy_hook.read_hooks() or {}).get(agy_hook.HOOK_NAME)  # only the dashboard's entry is put back: the other hooks are not this test's
     try:
         c = FakeClient()

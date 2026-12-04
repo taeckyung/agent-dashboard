@@ -2,7 +2,7 @@
 
 import html
 
-from .board import USER
+from .board import USER, is_reply, reply_key
 from .store import base
 from .i18n import t
 
@@ -19,16 +19,21 @@ def letter(name):
     return t("나") if name == USER else name[:1]
 
 
+def row_text(thread, entry):
+    """What a row says: a reply's digest on one line once made, the message's first line otherwise."""
+    made = thread.get("digests", {}).get(reply_key(entry["text"])) if is_reply(entry) else None
+    return " · ".join(line.strip().removeprefix("- ").strip() for line in made.splitlines() if line.strip()) if made else entry["summary"]
+
+
 def flow_rows(thread):
-    """Rows of the picture: (time, speaker, targets, text, waits for the user)."""
+    """Rows of the picture: (time, speaker, targets, text, waits for the user). The text is whole: the picture cuts it to its row."""
     entries, waits = thread["entries"], {item["key"].split(":")[0] for item in thread["pending"] if item.get("key")}
     rows = []
     for i, e in enumerate(entries):
         targets = [base(t) for t in e["targets"]]
         if e["speaker"] == USER and i + 1 < len(entries) and entries[i + 1]["speaker"] != USER:
             targets = [base(entries[i + 1]["speaker"])]  # an order goes to whoever answered it
-        text = e["summary"] if len(e["summary"]) <= LABEL else e["summary"][: LABEL - 1] + "…"
-        rows.append((e["time"][11:], base(e["speaker"]), targets, text, str(i) in waits))
+        rows.append((e["time"][11:], base(e["speaker"]), targets, row_text(thread, e), str(i) in waits))
     return rows
 
 
@@ -44,6 +49,7 @@ def node(at, y, name, fill, ink, stroke=None):
 def flow_row(n, row, x, link, chosen):
     """One message as a row. The whole row is a link that opens the message in the panel."""
     time, speaker, targets, text, need = row
+    text = text if len(text) <= LABEL else text[: LABEL - 1] + "…"
     y, user = 8 + ROW * n + ROW // 2 + 4, speaker == USER
     color, bold = (ACCENT if need else INK if user else MID), 700 if user or need else 400
     out = [f'<rect class="hit" x="0" y="{y - ROW // 2 - 4}" width="{WIDTH}" height="{ROW}" fill="{"#EDF2FA" if chosen else "transparent"}"/>']

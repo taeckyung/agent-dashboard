@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import access
+from . import activity
 from . import auth
 from . import roles
 from . import setup
@@ -349,7 +350,8 @@ class Handler(BaseHTTPRequestHandler):
         if action == "/raw":  # a message's original as written, for the menu's copy (app.js)
             if opened is None or opened >= len(found["entries"]):
                 return self.send(404, "not found")
-            return self.send(200, found["entries"][opened]["text"], "text/plain; charset=utf-8")
+            entry = found["entries"][opened]
+            return self.send(200, activity.without_halt(entry["text"]) if entry["speaker"] == board.USER else entry["text"], "text/plain; charset=utf-8")
         if action == "/flow":
             return self.send(200, json.dumps(board.flow(found), ensure_ascii=False), "application/json; charset=utf-8")
         if "/page/" in action:

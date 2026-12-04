@@ -482,7 +482,7 @@
     if (button && servedLabel !== null) { button.hidden = true; button.textContent = servedLabel; }
     copy.querySelectorAll(".mic").forEach(mic => { mic.hidden = true; mic.classList.remove("on"); });  // shown and lit here, never by the server
     copy.querySelectorAll(".micnote").forEach(note => note.remove());
-    copy.querySelectorAll(".tg").forEach(group => setFold(group, group.dataset.shut === "1"));  // folded here, never by the server
+    copy.querySelectorAll(".tg").forEach(group => { setFold(group, group.dataset.shut === "1"); group.classList.toggle("all", group.dataset.all === "1"); });  // folded here, never by the server
     return copy;
   }
   async function pushButton() {
@@ -563,7 +563,18 @@
   function showFolds() {
     const kept = folded();
     document.querySelectorAll(".side .tg").forEach(group => { if (group.dataset.topic in kept) setFold(group, kept[group.dataset.topic]); });
+    const whole = shownAll();  // past the 5 latest sessions: all shown or not, kept the same way (topic -> all)
+    document.querySelectorAll(".side .tg").forEach(group => { if (group.dataset.all !== "1" && group.dataset.topic in whole) group.classList.toggle("all", whole[group.dataset.topic]); });
   }
+  const ALLS = "allsessions";
+  const shownAll = () => { try { return JSON.parse(localStorage.getItem(ALLS)) || {}; } catch { return {}; } };
+  document.addEventListener("click", e => {
+    const button = e.target.closest?.(".side .showall");
+    if (!button) return;
+    const group = button.closest(".tg"), on = group.classList.toggle("all");
+    localStorage.setItem(ALLS, JSON.stringify({ ...shownAll(), [group.dataset.topic]: on }));
+    button.blur();  // a focused sidebar is never replaced: the live updates would stop
+  });
   document.addEventListener("click", e => {
     const button = e.target.closest?.(".side .fold");
     if (!button) return;

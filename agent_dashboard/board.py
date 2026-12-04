@@ -8,7 +8,7 @@ import re
 from urllib.parse import quote
 
 from .redact import redact
-from .activity import ANSWER, ASK_NOTE_RE, ASKING_RE, ERROR, HANDOFF_NOTE_RE, NOTICE, ORDER, QUESTION, activity, handoff_names, one_line, summary_of
+from .activity import without_halt, ANSWER, ASK_NOTE_RE, ASKING_RE, ERROR, HANDOFF_NOTE_RE, NOTICE, ORDER, QUESTION, activity, handoff_names, one_line, summary_of
 from .i18n import t
 from .store import AGENTS, LOG_DIR, base
 
@@ -80,7 +80,7 @@ def classify(entry):
     The type the bot stored with the message is used as it is. Older messages have none: rules of thumb apply.
     """
     note = HANDOFF_NOTE_RE.search(entry["text"])
-    said = LINK_RE.sub(lambda m: m.group(2) or m.group(1), HANDOFF_NOTE_RE.sub("", entry["text"])).strip()
+    said = LINK_RE.sub(lambda m: m.group(2) or m.group(1), HANDOFF_NOTE_RE.sub("", without_halt(entry["text"]))).strip()
     entry["targets"] = [name.strip() for name in handoff_names(note).split(",")] if note else []
     entry["summary"] = summary_of(ASK_NOTE_RE.sub("", said))
     if entry["speaker"] == USER:
@@ -232,7 +232,7 @@ def search(threads, query):
     """(thread, snippet) for the threads whose title or text holds the query, whatever the case."""
     needle, found = query.lower(), []
     for thread in threads:
-        hit = next((e["text"] for e in thread["entries"] if needle in e["text"].lower()), None)
+        hit = next((text for text in (without_halt(e["text"]) if e["speaker"] == USER else e["text"] for e in thread["entries"]) if needle in text.lower()), None)
         if hit is not None:
             at = hit.lower().index(needle)
             found.append((thread, ("…" if at > SNIPPET else "") + " ".join(hit[max(at - SNIPPET, 0) : at + len(needle) + SNIPPET].split())))

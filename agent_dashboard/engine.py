@@ -18,6 +18,8 @@ from .i18n import t
 from .slack_format import chunks, to_mrkdwn
 from .store import *  # noqa: F403  (configuration and state are used throughout)
 
+GUARDED_TOOLS = {"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
+
 
 HELP_EN = (
     "*How to use*\n"
@@ -73,6 +75,7 @@ CONFIRM_TOOLS = "Read"  # the only tool of the harness's question about control 
 STOPS: dict[str, int] = {}  # thread -> number of stops, so queued messages can tell they were cancelled
 RUNNING: dict[str, set] = {}  # thread -> claude processes of the turns in progress
 TASKS: set[asyncio.Task] = set()
+QUESTIONED: set = set()  # threads where an agent passed a question to the lead in the running chain
 CHANNEL_NAMES: dict[str, str] = {}
 
 
@@ -85,10 +88,18 @@ SYSTEM_EN = (
     "'HANDOFF: name' (several names separated by commas). That agent speaks next.\n"
     "When several copies of one role are needed at once, number them as in 'HANDOFF: researcher#1, researcher#2' "
     "and split the work by number in the body. Numbered agents work separately.\n"
-    "When nothing needs handing over or the work is done, write no HANDOFF. Do not hand over what needs the user's decision: ask the user.\n"
+    "When nothing needs handing over or the work is done, write no HANDOFF.\n"
+    "{asking}"
+)
+ASKING_EN = (
+    "Do not hand over what needs the user's decision: ask the user.\n"
     "When the work cannot go on without the user's answer or decision, end with 'ASK: one sentence for the user' "
     "(one line per question). When the answer is one of fixed choices, write 'ASK: question | choice 1 | choice 2'. "
     "Ask the same in the body too. Write no ASK when there is nothing to ask."
+)
+LEAD_ONLY_EN = (
+    "Only {lead} asks the user. When the work cannot go on without the user's answer or decision, say in the body what is needed "
+    "and end with 'HANDOFF: {lead}'. Never write an ASK line."
 )
 LEAD_EN = (
     "You are the lead here. The user's messages always reach you first. "
@@ -102,7 +113,8 @@ def system_prompt(name, members):
     role = role_text(base(name))
     if store.LANG == "en":
         others = "\n".join(f"- {m}: {role_summary(m)}" for m in members if m != name) or "none"
-        return SYSTEM_EN.format(name=name, lead=LEAD_EN if name == store.LEAD else "", role=role, others=others)
+        asking = ASKING_EN if store.asks_user(name, members) else LEAD_ONLY_EN.format(lead=store.LEAD)
+        return SYSTEM_EN.format(name=name, lead=LEAD_EN if name == store.LEAD else "", role=role, others=others, asking=asking)
     others = "\n".join(f"- {m}: {role_summary(m)}" for m in members if m != name) or "없음"
     lead = (
         "너는 이 채널의 진행 담당이다. 사용자의 메시지는 항상 네가 먼저 받는다. "
@@ -118,10 +130,16 @@ def system_prompt(name, members):
         "'HANDOFF: 이름'을 적는다 (여러 명은 쉼표로 구분). 그 에이전트가 이어서 발언한다.\n"
         "같은 역할 여러 명이 동시에 필요하면 'HANDOFF: 연구원#1, 연구원#2'처럼 번호를 붙이고, "
         "본문에 번호별로 할 일을 나눠 적는다. 번호가 붙은 에이전트는 각자 따로 일한다.\n"
-        "넘길 필요가 없거나 일이 끝났으면 HANDOFF를 쓰지 않는다. 사용자의 결정이 필요한 일은 넘기지 말고 사용자에게 묻는다.\n"
-        "사용자의 답이나 결정이 있어야 일이 이어질 때는 답변 마지막에 'ASK: 사용자에게 묻는 내용 한 문장'을 적는다 "
-        "(여러 개면 한 줄에 하나씩). 고를 수 있는 답이 정해져 있으면 'ASK: 질문 | 선택지1 | 선택지2'처럼 |로 나눠 적는다. "
-        "본문에도 같은 질문을 써 둔다. 묻는 것이 없으면 ASK를 쓰지 않는다."
+        "넘길 필요가 없거나 일이 끝났으면 HANDOFF를 쓰지 않는다.\n"
+        + (
+            "사용자의 결정이 필요한 일은 넘기지 말고 사용자에게 묻는다.\n"
+            "사용자의 답이나 결정이 있어야 일이 이어질 때는 답변 마지막에 'ASK: 사용자에게 묻는 내용 한 문장'을 적는다 "
+            "(여러 개면 한 줄에 하나씩). 고를 수 있는 답이 정해져 있으면 'ASK: 질문 | 선택지1 | 선택지2'처럼 |로 나눠 적는다. "
+            "본문에도 같은 질문을 써 둔다. 묻는 것이 없으면 ASK를 쓰지 않는다."
+            if store.asks_user(name, members)
+            else f"사용자에게 질문하는 것은 {store.LEAD}만 한다. 사용자의 답이나 결정이 있어야 일이 이어질 때는 "
+            f"무엇이 필요한지 본문에 적고 답변 마지막 줄에 'HANDOFF: {store.LEAD}'를 적는다. ASK는 쓰지 않는다."
+        )
     )
 
 
@@ -132,6 +150,7 @@ def work_dir(channel, name):
 
 
 USAGE_TIMEOUT = 60  # seconds
+AGY_WINDOWS = {"weekly": "주간 사용량", "5h": "5시간 사용량"}  # agy bucket window -> label, shown through t(), in this order
 USAGE_GROUPS = {"weekly": "주간 사용량", "session": "세션 사용량"}  # shown through t()
 
 
@@ -156,7 +175,60 @@ def usage_line(limits):
     return " / ".join(parts)
 
 
-async def cmd_usage():
+def agy_bucket_text(bucket, label):
+    """'<label>: used% · reset' for one agy quota bucket, "" when its remaining_fraction is unusable."""
+    rem = bucket.get("remaining_fraction")
+    if isinstance(rem, bool) or not isinstance(rem, (int, float)) or not (0 <= rem <= 1):
+        return ""
+    try:
+        at = dt.datetime.fromisoformat(bucket["reset_time"]).astimezone()
+        reset = at.strftime("%m/%d %H:%M %Z") if at > dt.datetime.now(at.tzinfo) else None  # an unused bucket reports the 1970 epoch
+    except (KeyError, TypeError, ValueError):
+        reset = None
+    tail = f" · {t('초기화')} {reset}" if reset else ""
+    return f"{t(label)}: {(1 - rem) * 100:.0f}%{tail}"
+
+
+def agy_usage_line(payload):
+    """The weekly and, when agy reports it, the 5-hour usage line from 'agy usage --json' for the Gemini group.
+
+    The weekly bucket is required: without it the line is empty, whatever else is there.
+    """
+    if not isinstance(payload, dict) or ("status" in payload and payload.get("status") != "SUCCESS"):
+        return ""
+    command = payload.get("command")
+    data = command.get("data") if isinstance(command, dict) else None
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return ""
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        is_gemini = "gemini" in str(group.get("name") or "").lower() or any(
+            isinstance(b, dict) and str(b.get("id") or "").lower().startswith("gemini") for b in buckets
+        )
+        if not is_gemini:
+            continue
+        found = {}
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            window = str(bucket.get("window") or "").lower()
+            if not window and "weekly" in str(bucket.get("name") or "").lower():
+                window = "weekly"
+            for key, label in AGY_WINDOWS.items():
+                text = agy_bucket_text(bucket, label) if window == key and key not in found else ""
+                if text:
+                    found[key] = text
+        if "weekly" in found:
+            return " / ".join(found[key] for key in AGY_WINDOWS if key in found)
+    return ""
+
+
+async def claude_usage():
     """Ask Claude Code for the plan usage right now. It answers '/usage' itself: no model call, no cost."""
     cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose"]
     try:
@@ -180,6 +252,27 @@ async def cmd_usage():
     if lines:  # no structured report with this kind of login: show what Claude Code says about the limits
         return "\n".join([line for line in lines if "%" in line][:4] or lines[:3])
     return t("사용량을 가져오지 못함: {why}", why=out.decode(errors="replace").strip()[-300:] or t("출력 없음"))
+
+
+async def agy_usage():
+    """Ask Antigravity CLI (agy) for Gemini quota right now: no model call, no cost."""
+    if not store.AGY:
+        return ""
+    try:
+        out = await runner.call([store.AGY, "usage", "--json"], WORK_DIR, b"", USAGE_TIMEOUT)
+    except Exception:
+        return ""
+    try:
+        payload = json.loads(out)
+    except ValueError:
+        return ""
+    return agy_usage_line(payload)
+
+
+async def cmd_usage():
+    """Plan usage across active subscriptions: Claude Code, plus Gemini when agy is installed and signed in."""
+    claude, agy = await asyncio.gather(claude_usage(), agy_usage())
+    return f"Claude Code: {claude} / Gemini: {agy}" if agy else claude
 
 
 def stop_thread(thread):
@@ -226,7 +319,9 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     if tools:
         cmd += ["--tools", tools, "--allowedTools", tools, "--strict-mcp-config"]
     elif agent.get("tools"):
-        cmd += ["--allowedTools", agent["tools"]]
+        kept = ",".join(item.strip() for item in agent["tools"].split(",") if item.strip() and item.strip() not in GUARDED_TOOLS)
+        if kept:
+            cmd += ["--allowedTools", kept]
     chosen = STATE["overrides"].get(thread, {})
     if model:
         cmd += ["--model", model]
@@ -238,20 +333,24 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
         cmd += ["--max-turns", str(MAX_TURNS)]
     if session_id:
         cmd += ["--resume", session_id] + (["--fork-session"] if fork else [])
-    if topic:  # the topic's own memory, shared by its sessions
-        cmd += ["--settings", memory.settings(topic, STATE["cwd"].get(channel) or store.DEFAULT_CWD)]
     # A permission host is what makes AskUserQuestion and ExitPlanMode available with -p.
     run = f"{thread}|{name}|{time.monotonic_ns()}"
     context = {"channel": channel, "thread": thread, "agent": name, "run": run, "cwd": str(cwd)}
     token = None if tools else approvals.register(context)
-    if token:
-        env = {"PERM_PORT": str(approvals.PORT), "PERM_TOKEN_FILE": str(approvals.token_path(token)), "PERM_CONTEXT": json.dumps(context, ensure_ascii=False)}
-        server = {"command": sys.executable, "args": [str(PKG / "permission_server.py")], "env": env}
-        cmd += ["--mcp-config", json.dumps({"mcpServers": {"perm": server}}, ensure_ascii=False)]
-        cmd += ["--permission-prompt-tool", "mcp__perm__approve"]
-    if plan:
-        cmd += ["--permission-mode", "plan"]
     try:
+        merged = {}
+        if topic:  # the topic's own memory, shared by its sessions
+            merged.update(json.loads(memory.settings(topic, STATE["cwd"].get(channel) or store.DEFAULT_CWD)))
+        if merged:
+            cmd += ["--settings", json.dumps(merged, ensure_ascii=False)]
+        if token:
+            env = {"PERM_PORT": str(approvals.PORT), "PERM_TOKEN_FILE": str(approvals.token_path(token)), "PERM_CONTEXT": json.dumps(context, ensure_ascii=False)}
+            server = {"command": sys.executable, "args": [str(PKG / "permission_server.py")], "env": env}
+            cmd += ["--mcp-config", json.dumps({"mcpServers": {"perm": server}}, ensure_ascii=False)]
+            cmd += ["--permission-prompt-tool", "mcp__perm__approve"]
+            cmd += ["--permission-mode", "plan" if plan else "default"]
+        elif plan:
+            cmd += ["--permission-mode", "plan"]
         proc = await runner.start(cmd, cwd)
     except BaseException:
         if token:
@@ -266,6 +365,7 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     finally:
         RUNNING[thread].discard(proc)
         approvals.APPROVED.discard(run)
+        approvals.REJECTED.discard(run)
         if token:
             approvals.release(token)
     if result is None and thread in STOPPED:
@@ -390,11 +490,18 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     wanted = [n for line in HANDOFF_RE.findall(orders) for n in re.split(r"[,\s@]+", line)]
     handoff = list(dict.fromkeys(n for n in wanted if INSTANCE_RE.fullmatch(n) and base(n) in members and n != name))
     asks = ASK_RE.findall(orders)
+    passed = [] if store.asks_user(name, members) else asks  # another agent's questions go to the lead, which asks the user
+    if passed:
+        asks = []
+        QUESTIONED.add(thread)
+        if store.LEAD not in {base(n) for n in handoff}:
+            handoff.append(store.LEAD)
     text = (controls.without_orders(reply) if note else HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip()) or t("(본문 없음)")
     kind = ERROR if ERROR_RE.match(text) else QUESTION if asks else ANSWER
     if note:
         text += "\n\n" + note
     text += "".join("\n\n" + ask_note(ask) for ask in asks)
+    text += "".join("\n\n" + t("_질문은 {lead}에게 넘김: {ask}_", lead=store.LEAD, ask=ask) for ask in passed)
     if handoff:
         text += "\n\n" + t("_→ {names}에게 넘김_", names=", ".join(handoff))
     STATE["sessions"][key] = session_id
@@ -437,6 +544,14 @@ async def settle_orders(name, members, session_id, cwd, progress, thread, channe
     if answer is None or ERROR_RE.match(answer):  # the run failed
         return controls.end_block(reply, start), controls.note(None), session_id, True
     return controls.end_block(answer, again), controls.note(answer), session_id, True
+
+
+def lead_only(request):
+    """The refusal for a question card (AskUserQuestion) of an agent that is not the lead: only the lead asks the user."""
+    agent = request.get("agent") or ""
+    if request.get("tool_name") != "AskUserQuestion" or store.asks_user(agent, members_of(request.get("channel"))):
+        return None
+    return {"behavior": "deny", "message": t("사용자에게 질문하는 것은 {lead}만 함. 필요한 것을 본문에 적고 HANDOFF: {lead}로 넘길 것.", lead=store.LEAD)}
 
 
 def called_in(text, members):
@@ -746,9 +861,14 @@ async def run_chain(client, channel, thread, starters, members, slash=None, plan
     once the chain of that message is over.
     """
     STOPPED.discard(thread)
+    QUESTIONED.discard(thread)
     begin = len(STATE["threads"].get(thread, []))
-    step, spoken, status, current, yielded = 0, set(), None, starters, False
-    while current and thread not in STOPPED and step < MAX_ROUNDS:
+    step, status, current, yielded = 0, None, starters, False
+    while thread not in STOPPED and step < MAX_ROUNDS:
+        if not current:  # the chain ran out with no handoff: the lead gives the last answer, unless it was the one who spoke last (or a command ran)
+            if not (step and store.LEAD in members and slash is None and store.LEAD not in {base(n) for n in last}):
+                break
+            current = [store.LEAD]
         if step and users_waiting(thread):
             hold(thread, current)
             current, yielded = [], True
@@ -760,11 +880,14 @@ async def run_chain(client, channel, thread, starters, members, slash=None, plan
             )
         elif status:
             await client.chat_update(channel=channel, ts=status["ts"], text=t("에이전트 협업 진행 중"), blocks=stop_blocks(thread, step))
-        spoken.update(current)
+        last = current
         current = await run_step(client, channel, thread, current, members, slash if step == 1 else None, plan and step == 1)
-    closers = [m for m in members if AGENTS[m].get("final") and m not in {base(n) for n in spoken}]
-    if step >= 3 and closers and thread not in STOPPED and not yielded:
-        await run_step(client, channel, thread, closers, members)
+    lead_turn = [n for n in current if base(n) == store.LEAD] if step >= MAX_ROUNDS and thread in QUESTIONED and thread not in STOPPED else []
+    if lead_turn:  # a question passed in the last step: the lead still gets its turn to ask the user
+        current = [n for n in current if n not in lead_turn]
+        await run_step(client, channel, thread, lead_turn, members)
+    elif step >= MAX_ROUNDS and slash is None and thread not in STOPPED and not yielded and store.LEAD in members and store.LEAD not in {base(n) for n in last}:
+        current += await run_step(client, channel, thread, [store.LEAD], members)  # the step limit: the lead still gives the last answer; its handoffs are not followed, and show as work left
     if status:
         done = t("중단됨.") if thread in STOPPED else t("협업 종료 ({n}단계).", n=step)
         if current and step >= MAX_ROUNDS and thread not in STOPPED:

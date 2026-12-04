@@ -187,6 +187,11 @@ def base(name):
     return name.split("#")[0]
 
 
+def asks_user(name, members):
+    """Whether the agent asks the user itself: only the lead does, when it is in the channel. Otherwise (no lead, or a channel without it) everyone does."""
+    return not LEAD or LEAD not in members or base(name) == LEAD
+
+
 def role_text(name):
     """The role file of an agent; one line naming the role when the file is missing (an agent defined in config.yaml only)."""
     path = role_path(name)

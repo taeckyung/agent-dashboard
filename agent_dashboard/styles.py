@@ -60,6 +60,8 @@ button { font:inherit; cursor:pointer; }
 .side .it.on { background:rgba(255,255,255,.12); color:#fff; }  /* where the user is: a soft mark, so what waits stays the brightest */
 .side .tg, .side .subs { display:flex; flex-direction:column; gap:1px; flex:none; }
 .side .tg.shut .subs { display:none; }
+.side .rest { display:flex; flex-direction:column; gap:1px; }
+.side .tg:not(.all) .rest, .side .tg.all .showall .less, .side .tg:not(.all) .showall .fewer { display:none; }
 .side .fold { flex:none; align-self:stretch; width:18px; margin:0 -8px 0 -6px; padding:0; border:0; background:none; color:#7E8188; font:inherit; font-size:11px; cursor:pointer; }
 .side .fold::before { content:"▾"; }
 .side .tg.shut .fold::before { content:"▸"; }
@@ -71,9 +73,10 @@ button { font:inherit; cursor:pointer; }
 .side .topic.over-bottom { box-shadow:0 2px 0 #fff; }
 .side .topic.into { background:var(--accent); color:#fff; }
 .side .star { color:#E8B339; font-size:12px; }
-.side .foot { margin-top:auto; color:#8D9096; font-size:13px; }
+.side .sidedock { position:sticky; bottom:-14px; margin:auto -8px -14px; padding:0 8px; background:var(--side); }  /* settings and usage stay at the bottom left, however long the list */
+.side .foot { color:#8D9096; font-size:13px; }
 .side .foot2 { color:#8D9096; font-size:13px; }
-.side .usage { position:sticky; bottom:-14px; margin:6px -8px -14px; padding:8px 18px 10px; background:var(--side); color:#8D9096; font-size:12px; line-height:1.4; white-space:pre-line; border-top:1px solid var(--side-hover); }
+.side .usage { margin:6px -8px 0; padding:8px 18px 10px; background:var(--side); color:#8D9096; font-size:12px; line-height:1.4; white-space:pre-line; border-top:1px solid var(--side-hover); }
 .side button.it { background:none; border:0; font:inherit; font-size:13px; color:#8D9096; cursor:pointer; text-align:left; }
 .side button.it[hidden] { display:none; }
 .side .sub[draggable] { cursor:grab; }
@@ -81,6 +84,7 @@ button { font:inherit; cursor:pointer; }
 .side .sec { font-size:13px; color:#8D9096; padding:14px 10px 4px; }
 .side .sub { padding-left:32px; font-size:14px; }
 .side .sub.done { color:#8D9096; }
+.side .sub.bulk { color:#8AB4F8; }  /* 'show all' and 'archived': actions on the list, not sessions in it */
 .side .sub .dotq { width:7px; height:7px; border-radius:50%; background:#fff; flex:none; }
 .side .add summary { font-size:13px; color:#8D9096; padding:8px 10px; cursor:pointer; list-style:none; }
 .side .add summary::-webkit-details-marker { display:none; }
@@ -189,6 +193,7 @@ label { font-size:13px; color:var(--mid); }
 .working .agent .body { margin-top:2px; overflow-wrap:anywhere; }
 .working .agent .status { color:var(--soft); }
 .working .sum { white-space:pre-wrap; }  /* a summary is lines of "- ": kept as lines, as in the talk */
+.working .tail { display:flex; flex-direction:column-reverse; line-height:1.5; max-height:4.5em; overflow:hidden; }  /* the end of the text: at most 3 screen lines, whatever wraps */
 .working .wait { color:var(--soft); }
 .pulse { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:8px; animation:pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity:.25; } }
@@ -236,9 +241,12 @@ label { font-size:13px; color:var(--mid); }
 .skillform textarea { display:block; width:100%; max-width:760px; font:13px/1.6 var(--mono); padding:8px 10px; border:1px solid var(--field); border-radius:7px; margin-top:4px; background:var(--bg); color:var(--ink); }
 .skillform input { margin-left:6px; }
 .composer .cut, .composer .stop { display:none; }
-#working:has(.pulse) ~ .composer .cut { display:inline-block; margin-right:6px; }
-#working:has(.who) ~ .composer:has(textarea:placeholder-shown) .send { display:none; }
-#working:has(.who) ~ .composer:has(textarea:placeholder-shown) .stop { display:inline-block; }
+#working:has(.pulse) ~ .composer .cut,
+#thread:has(.msg.live) ~ .composer .cut { display:inline-block; margin-right:6px; }
+#working:has(.who) ~ .composer:has(textarea:placeholder-shown) .send,
+#thread:has(.msg.live) ~ .composer:has(textarea:placeholder-shown) .send { display:none; }
+#working:has(.who) ~ .composer:has(textarea:placeholder-shown) .stop,
+#thread:has(.msg.live) ~ .composer:has(textarea:placeholder-shown) .stop { display:inline-block; }
 .send, .stop { width:32px; height:28px; border:0; border-radius:7px; background:var(--accent); color:#fff; font-weight:800; }
 .stop { background:#C0392B; }
 .files { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-top:6px; }
@@ -383,7 +391,8 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .q .acts:has(.opt) { flex:1 1 100%; flex-wrap:wrap; }
   .q .opt { white-space:normal; text-align:left; }
   .btn:not([hidden]):not(.cut) { min-height:44px; display:inline-flex; align-items:center; justify-content:center; }
-  #working:has(.pulse) ~ .composer .cut { min-height:44px; display:inline-flex; align-items:center; }
+  #working:has(.pulse) ~ .composer .cut,
+  #thread:has(.msg.live) ~ .composer .cut { min-height:44px; display:inline-flex; align-items:center; }
   .q .x, .pane .x { min-width:44px; min-height:44px; }
   .composer .bar .btn.txt:not([hidden]), .composer .bar label { min-height:44px; display:inline-flex; align-items:center; gap:6px; }
   .composer .bar input[type=checkbox] { margin:0; }

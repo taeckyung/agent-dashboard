@@ -139,6 +139,7 @@ async def run_agy(name, prompt, members, session_id, cwd, progress, thread="", c
     finally:
         core.RUNNING[thread].discard(proc)
         approvals.APPROVED.discard(run)
+        approvals.REJECTED.discard(run)
         if token:
             approvals.release(token)
     if result is None and thread in core.STOPPED:

@@ -20,6 +20,13 @@ ADDED_TAIL_RE = re.compile(
     r"|Work running at the interruption:\n|Attached files \(open them with the Read tool\):\n|\(Attachments not received: |\(A command run directly by [^()\n]*\. Not an instruction to the other agents\)$).*",
     re.DOTALL,
 )
+HALT_NOTE_RE = re.compile(  # the running work and the lead's instructions of an interruption: for the lead's prompt, not for the screen
+    r"\n\n(?:끼어들기 시점에 실행 중인 작업:|Work running at the interruption:)\n(?:- [^\n]*\n?)+\n\n(?:(?!\n\n).)*",
+    re.DOTALL,
+)
+SKILL_NOTE_RE = re.compile(  # the note that a command was run directly by an agent: for the agents, not for the screen
+    r"\n\n\((?:[^()\n]*에게 직접 실행시킨 명령\. 다른 에이전트에 대한 지시가 아님|A command run directly by [^()\n]*\. Not an instruction to the other agents)\)"
+)
 TITLE_RE = re.compile(r"#+\s.*|\*\*[^*]+\*\*:?|-{3,}")  # a heading says nothing when the rest is folded
 
 
@@ -36,6 +43,11 @@ def typed(text):
     """What the user typed of a message of theirs, without what the workplace added to it."""
     head = next((h for h in ADDED_HEADS if text.startswith(h)), "")
     return ADDED_TAIL_RE.sub("", text.removeprefix(head), count=1)
+
+
+def without_halt(text):
+    """A message of the user as the screen shows it: the interruption's running-work list and instructions, and the note of a command run directly, taken off."""
+    return SKILL_NOTE_RE.sub("", HALT_NOTE_RE.sub("", text, count=1), count=1)
 
 
 def handoff_names(match):

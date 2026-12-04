@@ -117,6 +117,20 @@ def btw_page():
     return pages.page("t", "pane" if len(columns) == 3 else "main", columns)
 
 
+def lead_thread(entries):
+    return {
+        "id": "lead1", "channel": "general", "url": "/lead-live", "title": "기획자 라이브", "status": "진행 중",
+        "web": True, "archived": False, "starred": False, "pending": [], "dismissed": [], "steps": {}, "running": {},
+        "entries": entries,
+    }
+
+
+def lead_live_data(entries, view):
+    thread = lead_thread(entries)
+    items = [[key, pages.part_hash(key, part), part] for key, part in pages.talk_items(thread, view)]
+    return {"items": items, "dock": pages.dock(thread), "working": pages.working(thread, view), "status": pages.status_label(thread), "title": pages.tab_title(thread), "heading": thread["title"], "need": False, "btw": "", "side": "", "js": pages.JS_VERSION}
+
+
 class Handler(BaseHTTPRequestHandler):
     """Answers the page's requests: the session, the form that adds a line, and a live channel that is never ready."""
     lines = []
@@ -128,6 +142,7 @@ class Handler(BaseHTTPRequestHandler):
     got = []  # the paths of the pages asked for
     side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
     work_lines, work_v = 80, ""  # the lines the agent of /work-page has written, and the version its live channel gives ("" for none)
+    lead_entries, lead_view, lead_v = [], {}, ""  # /lead-live: entries, view dict, and live version ("" for none)
     btw, btw_v, stale_served = [], "", 0  # the side questions of /btw-page and the version its live channel gives ("" for none)
 
     def log_message(self, *args):
@@ -213,6 +228,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/work-page/live" and Handler.work_v and f"v={Handler.work_v}&" not in self.path:
             items = [[str(i), f"h{i}", f'<div class="msg"><p>메시지 {i}</p></div>'] for i in range(30)]
             data = {"v": Handler.work_v, "items": items, "dock": "", "working": work_html(Handler.work_lines), "status": "", "need": False, "side": "", "title": "", "btw": "", "js": pages.JS_VERSION}
+            return self.answer(200, json.dumps(data).encode(), "application/json")
+        if path == "/lead-live":
+            return self.answer(200, pages.render_session(lead_thread(Handler.lead_entries), [], ["general"], Handler.lead_view).encode())
+        if path == "/lead-live/live" and Handler.lead_v and f"v={Handler.lead_v}&" not in self.path:
+            data = {"v": Handler.lead_v, **lead_live_data(Handler.lead_entries, Handler.lead_view)}
             return self.answer(200, json.dumps(data).encode(), "application/json")
         if path.endswith("/live") and Handler.version and f"v={Handler.version}&" not in self.path:
             items = [[str(i), f"h{i}", f'<div class="msg"><p>{text}</p></div>'] for i, text in enumerate(Handler.lines)]
@@ -588,6 +608,16 @@ def working_box(browser, origin):
         Handler.work_lines, Handler.work_v = 120, f"w-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 119')")
         check(f"{label}: as the text grows, the block follows its end", page.evaluate(at_bottom))
+        check(f"{label}: before any summary only the latest 3 lines show, the older ones gone", page.evaluate("(() => { const s = document.querySelector('#working .agent .body.sum'); return s.textContent.split('\\n').length === 3 && s.textContent.includes('줄 119') && !s.textContent.includes('줄 116'); })()"))
+        page.evaluate("document.querySelector('#working .agent .body.sum > div').textContent = '가'.repeat(3000) + '끝'")  # one paragraph with no line break
+        check(f"{label}: a long paragraph is clipped to 3 screen lines, its end in view", page.evaluate("""(() => {
+            const b = document.querySelector('#working .agent .body.sum'), t = b.firstElementChild.firstChild, r = document.createRange();
+            r.setStart(t, t.length - 1); r.setEnd(t, t.length);
+            const end = r.getBoundingClientRect(), box = b.getBoundingClientRect();
+            return box.height <= 3 * parseFloat(getComputedStyle(b).lineHeight) + 1 && end.height > 0 && end.top >= box.top - 1 && end.bottom <= box.bottom + 1;
+        })()"""))
+        agents, area = rect(page, "#working .agents"), rect(page, ".composer textarea")
+        check(f"{label}: those lines leave the input box uncovered", agents["b"] <= area["t"] + 1 and area["b"] <= size["height"])
         page.click("#working .agent details.step summary")
         Handler.work_lines, Handler.work_v = 125, f"w1-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 124')")
@@ -1147,6 +1177,122 @@ def btw_panel(browser, origin):
     page.close()
 
 
+def topic_more(browser, origin):
+    """An open topic shows its 5 latest sessions; past 5, a button shows them all, and what was chosen holds like the folds."""
+    row = lambda i: {"id": f"m{i}", "channel": "general", "url": f"/side-m{i}", "title": f"세션 {i}", "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False}
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.lines, Handler.version = ["메시지"], ""
+    seen = lambda: page.locator('.side .tg[data-topic="general"] .subs a.sub:visible').count()
+    button = '.side .tg[data-topic="general"] .showall'
+    for n, want in ((4, 4), (5, 5), (6, 5)):
+        Handler.side = pages.side([row(i) for i in range(n)], ["general"], "general", "m0")
+        page.evaluate("localStorage.clear()") if n > 4 else None
+        page.goto(origin + "/side")
+        check(f"{n} sessions: {want} shown, the 'show all' button {'there' if n > 5 else 'absent'}", seen() == want and page.locator(button).count() == (n > 5))
+    check("the sessions shown are the latest, in the order given", page.locator('.side .tg[data-topic="general"] .subs a.sub:visible').first.get_attribute("href") == "/side-m0" and not page.is_visible('.side a[href="/side-m5"]'))
+    check("the button says how many there are", "6" in page.inner_text(button))
+    page.click(button)
+    check("'show all' shows every session and moves to no other page", seen() == 6 and page.evaluate("location.pathname") == "/side")
+    Handler.side = pages.side([row(i) for i in range(7)], ["general"], "general", "m0")
+    Handler.version = "9"
+    page.wait_for_function("!!document.querySelector('.side a[href=\"/side-m6\"]')", timeout=6000)
+    Handler.version = ""
+    check("all shown holds when the live channel replaces the sidebar", seen() == 7)
+    page.reload()
+    check("all shown holds after a reload", seen() == 7)
+    page.click(button)
+    check("the button folds the list back to 5", seen() == 5)
+    page.evaluate("localStorage.clear()")
+    Handler.side = pages.side([row(i) for i in range(8)], ["general"], "general", "m7")
+    page.goto(origin + "/side")
+    check("the open session is shown even when it is past the 5 latest", page.is_visible('.side a[href="/side-m7"]'))
+    Handler.side = ""
+    page.close()
+
+
+def side_pinned(browser, origin):
+    """With many sessions the sidebar scrolls, yet settings and usage stay at its bottom left; 'show all' and 'archived' differ in colour from sessions."""
+    row = lambda i, archived=False: {"id": f"p{i}", "channel": "general", "url": f"/side-p{i}", "title": f"세션 {i}", "status": "완료", "pending": [], "starred": False, "archived": archived, "unread": False}
+    threads = [row(i) for i in range(40)] + [row(90, True)]
+    saved = pages.USAGE
+    pages.USAGE = "Claude Code: 주간 사용량: 10% / Gemini: 주간 사용량: 45% · 초기화 12/11 14:03 KST / 5시간 사용량: 75% · 초기화 12/04 02:27 KST"
+    Handler.side = pages.side(threads, [f"t{n}" for n in range(12)] + ["general"], "general", "p0")
+    Handler.lines, Handler.version = ["메시지"], ""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.goto(origin + "/side")
+    page.evaluate("document.querySelector('.side').scrollTop = 0")
+    box = lambda sel: page.evaluate(f"(() => {{ const r = document.querySelector({sel!r}).getBoundingClientRect(); return {{x: r.x, y: r.y, w: r.width, h: r.height, b: r.bottom}}; }})()")
+    side = box(".side")
+    scrolls = page.evaluate("(() => { const s = document.querySelector('.side'); return s.scrollHeight > s.clientHeight + 200; })()")
+    check("many sessions make the sidebar scroll", scrolls)
+    for top in (0, 400, 100000):
+        page.evaluate(f"document.querySelector('.side').scrollTop = {top}")
+        gear, usage = box(".settings > summary"), box(".side .usage")
+        check(f"scrolled to {top}: settings stay in the bottom left corner of the sidebar", gear["x"] < side["x"] + 40 and abs(usage["b"] - side["b"]) < 2 and gear["b"] <= usage["y"] + 1 and gear["y"] > side["y"] + side["h"] - 120)
+    page.click(".settings > summary")
+    pop = box(".settings .pop")
+    check("the opened settings stay inside the sidebar, above the button", pop["b"] <= box(".settings > summary")["y"] and pop["y"] >= side["y"])
+    page.keyboard.press("Escape")
+    page.evaluate("document.querySelector('.side').scrollTop = 0")
+    color = lambda sel: page.evaluate(f"getComputedStyle(document.querySelector({sel!r})).color")
+    session, done = color('.side a[href="/side-p1"]'), color(".side .tg .subs a.sub.bulk")
+    check("'archived' is not the colour of a session", done != session)
+    check("'show all' is not the colour of a session", color(".side .showall") != session)
+    check("'show all' and 'archived' share one colour", color(".side .showall") == done)
+    page.evaluate("document.querySelector('.side').scrollTop = 100000")
+    gemini = page.inner_text(".side .usage")
+    check("the Gemini line shows weekly and 5-hour usage", "Gemini: 주간 사용량: 45%" in gemini and "5시간 사용량: 75%" in gemini)
+    shot = os.environ.get("SIDE_SHOT")
+    if shot:
+        page.screenshot(path=shot, clip={"x": 0, "y": 0, "width": 340, "height": 700})
+    pages.USAGE, Handler.side = saved, ""
+    page.close()
+
+
+def lead_live(browser, origin):
+    """The lead streams its answer in #thread with no #working block, open code fences rendered, and stop/cut buttons active."""
+    user_entry = {"speaker": "사용자", "text": "코드를 짜 줘", "summary": "코드를 짜 줘", "targets": [], "kind": "지시", "time": "2026-12-04 10:00"}
+    lead_done = {"speaker": "기획자", "text": "초안\n\n```py\nx = 1\ny = 2\n```\n끝", "summary": "초안", "targets": [], "kind": "최종 응답", "time": "2026-12-04 10:01"}
+    Handler.lead_entries = [user_entry]
+    Handler.lead_view = {"live": {"기획자": "초안\n\n```py\nx = 1\n"}, "status": {"기획자": "작성 중..."}, "files": []}
+    Handler.lead_v = ""
+    for size, label in (({"width": 1200, "height": 700}, "desktop"), ({"width": 412, "height": 800}, "phone")):
+        ctx = browser.new_context(**(PHONE if label == "phone" else {"viewport": size}))
+        page = ctx.new_page()
+        Handler.lead_entries = [user_entry]
+        Handler.lead_view = {"live": {"기획자": "초안\n\n```py\nx = 1\n"}, "status": {"기획자": "작성 중..."}, "files": []}
+        Handler.lead_v = ""
+        page.goto(origin + "/lead-live")
+        page.wait_for_selector("#thread")
+        check(f"{label}: #working is empty while only the lead works", page.inner_html("#working") == "" and "기획자" not in page.inner_text("#working") and "작업 중" not in page.inner_text("#working"))
+        check(f"{label}: lead's live answer is visible in #thread with open code block", page.is_visible("#thread .msg.live") and "x = 1" in page.inner_text("#thread .msg.live pre.code"))
+        check(f"{label}: stop and cut are visible and send is hidden when textarea is empty", page.is_visible(".composer .stop") and not page.is_visible(".composer .send") and page.is_visible(".composer .cut"))
+        if label == "desktop":
+            page.fill(".composer textarea", "새 지시")
+            check("typing switches stop hidden and send visible", not page.is_visible(".composer .stop") and page.is_visible(".composer .send"))
+            page.fill(".composer textarea", "")
+            check("clearing textarea brings stop back", page.is_visible(".composer .stop") and not page.is_visible(".composer .send"))
+            page.evaluate("window.m0Node = document.querySelector('#thread [data-k=\"m0\"]')")
+            Handler.lead_view = {"live": {"기획자": "초안\n\n```py\nx = 1\ny = 2\n"}, "status": {"기획자": "작성 중..."}, "files": []}
+            Handler.lead_v = "l1"
+            page.wait_for_function("document.querySelector('#thread .msg.live pre.code')?.textContent.includes('y = 2')", timeout=5000)
+            check("live answer updates in place without replacing earlier messages and stays scrolled to bottom",
+                  page.evaluate("window.m0Node === document.querySelector('#thread [data-k=\"m0\"]')")
+                  and "x = 1\ny = 2" in page.inner_text("#thread .msg.live pre.code")
+                  and page.evaluate("(() => { const b = document.getElementById('thread'); return b.scrollHeight - b.scrollTop - b.clientHeight < 5; })()"))
+            Handler.lead_entries = [user_entry, lead_done]
+            Handler.lead_view = {"live": {}, "status": {}, "files": []}
+            Handler.lead_v = "l2"
+            page.wait_for_function("!document.querySelector('#thread .msg.live') && document.querySelector('#thread [data-k=\"m1\"]')", timeout=5000)
+            check("when lead finishes, live message disappears, finished message appears, and send button returns",
+                  page.locator("#thread .msg.live").count() == 0
+                  and "끝" in page.inner_text('#thread [data-k="m1"]')
+                  and page.is_visible(".composer .send") and not page.is_visible(".composer .stop") and not page.is_visible(".composer .cut"))
+        page.close()
+        ctx.close()
+    Handler.lead_entries, Handler.lead_view, Handler.lead_v = [], {}, ""
+
+
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1159,12 +1305,15 @@ def main():
         app_badge(browser, origin)
         settings(browser, origin)
         working_box(browser, origin)
+        lead_live(browser, origin)
         stop_button(browser, origin)
         dictation(browser, origin)
         mobile(browser, origin)
         phone(browser, origin)
         drafts(browser, origin)
         folds(browser, origin)
+        topic_more(browser, origin)
+        side_pinned(browser, origin)
         message_menu(browser, origin)
         side_menu(browser, origin)
         phone_press(browser, origin)

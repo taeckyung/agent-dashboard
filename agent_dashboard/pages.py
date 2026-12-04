@@ -17,10 +17,11 @@ from . import artifacts
 from . import auth
 from .i18n import html_lang, js_words, t as tr
 from . import mdhtml
-from .activity import QUESTION, one_line, typed
-from .board import DONE, OLD_DAYS, RECORD, RUNNING, STALLED, USER, WAITING, app_badge, final_reply, is_reply, reply_key
+from .activity import QUESTION, one_line, typed, without_halt
+from .board import DONE, OLD_DAYS, RECORD, RUNNING, STALLED, USER, WAITING, app_badge
 from .flowchart import flow_list, flow_svg
 from . import store
+from . import summary
 from .store import base
 from .styles import CSS, THEMES
 
@@ -69,6 +70,9 @@ def page(title, kind, columns):
         f'<title>{esc(title)}</title><style>{CSS}</style></head><body class="page-{kind}" style="--drop-text:&quot;{esc(tr("여기에 놓아 첨부"))}&quot;"><div class="app{" panel" if len(columns) == 3 else ""}">{"".join(columns)}</div>'
         f'<script src="/app.js" data-v="{JS_VERSION}"></script></body></html>'
     )
+
+
+LATEST = 5  # sessions an open topic shows before its "show all" button
 
 
 def visible(threads):
@@ -122,12 +126,19 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
         new = any(t["channel"] == name and t.get("unread") for t in threads)  # a reply not yet seen: bold, no number
         on = " on" if name == chosen else ""
         more = f'<a class="more" href="/c/{quote(name)}" title="{tr("주제 설정")}">···</a>' if name == chosen else ""
-        subs = [session_item(t, current) for t in visible(threads) if t["channel"] == name]
+        mine = [t for t in visible(threads) if t["channel"] == name]  # latest first
+        subs = [session_item(t, current) for t in mine[:LATEST]]
+        if len(mine) > LATEST:  # the rest behind a button; app.js keeps what the user chose, as with the folds
+            subs.append(
+                f'<div class="rest">{"".join(session_item(t, current) for t in mine[LATEST:])}</div><button class="it sub bulk showall" type="button">'
+                f'<span class="less">{tr("전체 보기")} {len(mine)}</span><span class="fewer">{tr("접기")}</span></button>'
+            )
+        whole = any(t["id"] == current for t in mine[LATEST:])  # the open session is never hidden
         kept = sum(t["archived"] for t in threads if t["channel"] == name)
-        subs.append(f'<a class="it sub done" href="/?topic={quote(name)}&amp;archived=1"><span class="nm">{tr("보관된 세션")} {kept}</span></a>' if kept else "")
+        subs.append(f'<a class="it sub bulk" href="/?topic={quote(name)}&amp;archived=1"><span class="nm">{tr("보관된 세션")} {kept}</span></a>' if kept else "")
         shut = name != chosen
         rows.append(
-            f'<div class="tg{" shut" if shut else ""}" data-topic="{esc(name)}" data-shut="{int(shut)}">'
+            f'<div class="tg{" shut" if shut else ""}{" all" if whole else ""}" data-topic="{esc(name)}" data-shut="{int(shut)}"{' data-all="1"' if whole else ""}>'
             f'<div class="it topic{" unread" if need else " fresh" if new else ""}{on}" draggable="true" data-topic="{esc(name)}" data-label="{esc(label(name))}">'
             f'<button class="fold" type="button" aria-expanded="{str(not shut).lower()}" title="{tr("세션 목록 접기/펴기")}"></button>'
             f'<a class="nm" href="/?topic={quote(name)}" draggable="false"><span class="hash">#</span>{esc(label(name))}</a>'
@@ -137,14 +148,14 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
     rows.append(
         f'<details class="add"><summary>{tr("＋ 새 주제")}</summary><form method="post" action="/topic">'
         f'<input name="name" required maxlength="40" placeholder="{tr("글자, 숫자, -, _")}"><button class="btn">{tr("만들기")}</button></form></details>'
-        f'<details class="settings foot"><summary class="it">{tr("설정")}</summary><div class="pop">'
+        f'<div class="sidedock"><details class="settings foot"><summary class="it">{tr("설정")}</summary><div class="pop">'
         f'<a class="it foot2" href="/settings"><span class="nm">{esc(tr("설정"))}</span></a><a class="it foot2" href="/roles"><span class="nm">{esc(tr("역할"))}</span></a>'
         f'<a class="it foot2" href="/skills"><span class="nm">{tr("스킬")}</span></a>' + (f'<a class="it foot2" href="/import"><span class="nm">{tr("Slack에서 가져오기")}</span></a>' if SLACK_IMPORT else "")
         + f'<button class="it foot2" id="push" type="button" hidden>{tr("알림 켜기")}</button>'
         f'<label class="it foot2">{tr("색 테마")}<select id="theme">{themes}</select></label>'
         + ('<form method="post" action="/logout"><button class="it foot2">' + esc(tr("로그아웃")) + '</button></form>' if auth.required() else "")
         + '</div></details>'
-        f'<div class="usage">{esc(USAGE or tr("사용량 확인 중"))}</div>'
+        f'<div class="usage">{esc(USAGE or tr("사용량 확인 중"))}</div></div>'
     )
     return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}" data-badge="{app_badge(threads)}">{"".join(rows)}</div>'
 
@@ -210,9 +221,24 @@ def dock(thread):
     return f'<div class="dock">{parts}{pick_form(thread)}</div>' if parts else ""
 
 
+def is_lead(name):
+    return bool(store.LEAD) and base(name) == store.LEAD
+
+
+def in_talk(speaker):
+    return speaker in (USER, "봇") or is_lead(speaker)
+
+
+def tail_body(text):
+    """The end of a text still being written, plain, in the room of a summary: the last summary.SHOW_LINES lines (no blank or
+    code-fence lines), and the style clips what wraps to as many screen lines."""
+    lines = [line for line in text[-2000:].splitlines() if line.strip() and not line.strip().startswith("```")][-summary.SHOW_LINES:]
+    return f'<div class="body sum tail"><div>{esc(chr(10).join(lines))}</div></div>'
+
+
 def agent_at_work(thread, view, name, text):
-    """One agent at work, above the input box: who, its last tool and its status line; then its text as written, its summary
-    or its steps and text; the rest folded. A summarized agent writing with no tool call so far shows its text in front."""
+    """One agent at work, above the input box: who, its last tool and its status line; then the last lines of its text
+    or its summary (summary.SHOW_LINES at most); the whole text and the steps folded under them."""
     tools = [s for s in thread["running"].get(name, []) if s.get("type") == "tool"]
     status = view.get("status", {}).get(name)
     shown = f' <span class="status">{esc(status)}</span>' if status else ""
@@ -220,18 +246,20 @@ def agent_at_work(thread, view, name, text):
     steps = steps_html(thread["running"].get(name, [])[-5:])
     made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])  # written so far in this turn
     body, fold = f'{steps}{live_body(text)}', ""
-    if base(name) in store.SUMMARY_AGENTS and name in view.get("replying", ()):  # its answer: the text as written in front, the steps folded under it
-        body, fold = live_body(text), steps
+    if base(name) in store.SUMMARY_AGENTS and name in view.get("replying", ()):  # its answer: the last lines of the text in front, the whole text and the steps folded under them
+        body, fold = tail_body(text), f'{steps}{live_body(text)}'
     elif base(name) in store.SUMMARY_AGENTS and view.get("summary", {}).get(name):  # the summary in front, the raw steps and text folded; none yet: shown as they are
-        body, fold = f'<div class="body sum">{esc(view["summary"][name])}</div>', body
+        body, fold = f'<div class="body sum">{esc(chr(10).join(view["summary"][name].splitlines()[:summary.SHOW_LINES]))}</div>', body  # the model may write more
+    elif text.strip():  # writing, no summary yet: only the latest lines, as many as a summary shows; the whole text and the steps fold under them
+        body, fold = tail_body(text), body
     folded = f'<details class="step" data-k="raw-{esc(name)}"><summary>{tr("원문")}</summary>{fold}</details>' if fold else ""  # the raw fold last, at the lower left
     return f'<div class="agent" data-agent="{esc(name)}">{head}{body}{made}{folded}</div>'
 
 
 def working(thread, view):
-    """Who works right now and on what, each agent with its text, summary or steps: the talk holds finished messages only.
+    """Who works right now and on what, each agent with its text, summary or steps: the lead streams in the talk instead.
     The input box below it stops them: its send button turns into a stop button while it is empty."""
-    agents = "".join(agent_at_work(thread, view, name, text) for name, text in view.get("live", {}).items())
+    agents = "".join(agent_at_work(thread, view, name, text) for name, text in view.get("live", {}).items() if not is_lead(name))
     lines = []
     if view.get("compacting"):
         lines.append(f'<span class="pulse"></span><b>{esc(view["compacting"])}</b> {tr("세션 압축 중")}')
@@ -474,7 +502,7 @@ def edit_form(index, entry, thread):
 
 
 def message(index, entry, thread, opened=None, files=(), full=False):
-    """One log entry as a line to read. The original and the steps open in the panel, from the right-click menu (app.js). full: the original is shown in place of the line."""
+    """One log entry. The steps open in the panel, from the right-click menu (app.js). full: the original as written; otherwise its first line."""
     asks = sum(1 for item in thread["pending"] if item.get("key", "").split(":")[0] == str(index))
     to = f'<span class="to">→ {esc(", ".join(entry["targets"]))}</span>' if entry["targets"] else ""
     mark = f'<span class="qmark">{tr("질문")} {asks}</span>' if asks else ""
@@ -485,8 +513,7 @@ def message(index, entry, thread, opened=None, files=(), full=False):
     )
     quiet = " rec" if entry["kind"] == RECORD or entry["speaker"] == "봇" else ""
     kind = f"{RECORD} · " if entry["kind"] == RECORD else ""
-    made = thread.get("digests", {}).get(reply_key(entry["text"])) if not full and is_reply(entry) else None  # the digest of an earlier reply, once made
-    body = f'<div class="body md">{render_md(entry["text"])}</div>' if full else f'<div class="body sum">{esc(kind + made)}</div>' if made else f'<div class="body">{esc(kind + entry["summary"])}</div>'
+    body = f'<div class="body md">{render_md(without_halt(entry["text"]))}</div>' if full else f'<div class="body">{esc(kind + entry["summary"])}</div>'
     web = ' data-web="1"' if thread.get("web") else ""  # branching and editing are offered only where the session goes on here
     return (
         f'<div class="msg{quiet}{" sel" if opened == index else ""}" data-i="{index}"{web} tabindex="0">{avatar(entry["speaker"])}<div><div class="l1"><span class="nm">{esc(shown(entry["speaker"]))}</span>'
@@ -519,20 +546,30 @@ def live_body(text):
     return f'<div class="body md">{mdhtml.render(text) if text else "…"}</div>'
 
 
+def live_message(thread, view, name, text):
+    """The lead's reply while it is being written, in the talk: same shape as a message, status in place of the time."""
+    status = view.get("status", {}).get(name) or ""
+    mark = f'<span class="tm"><span class="pulse"></span>{esc(status)}</span>'
+    made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])
+    return f'<div class="msg live" data-agent="{esc(name)}">{avatar(name)}<div><div class="l1"><span class="nm">{esc(shown(name))}</span>{mark}</div>{live_body(text)}{made}</div></div>'
+
+
 def talk_items(thread, view=None, opened=None):
     """The messages of a session as (key, html): the page replaces only the parts that changed."""
     view, out, day = view or {}, [], None
-    final = final_reply(thread["entries"])  # the last reply is shown as written until the user writes after it: a stop or an error is no reply
     notes = [(n, f'<div class="msg rec">{avatar("봇")}<div><div class="l1"><span class="nm">{tr("봇")}</span><span class="tm">{esc(time)}</span></div><div class="body">{esc(text)}</div></div></div>', at) for n, (time, text, at) in enumerate(view.get("notes", []))]
     for i, entry in enumerate(thread["entries"]):
         out += [(f"n{n}", html) for n, html, at in notes if at == i]  # written before this message
+        if not in_talk(entry["speaker"]):
+            continue
         if entry["time"][:10] != day:
             day = entry["time"][:10]
             out.append((f"d{day}", day_line(day)))
-        out.append((f"m{i}", message(i, entry, thread, opened, view.get("files", ()), i == final)))
+        out.append((f"m{i}", message(i, entry, thread, opened, view.get("files", ()), True)))  # every message as written: the digests are the flow's
     out += [(f"n{n}", html) for n, html, at in notes if at >= len(thread["entries"])]
+    out += [(f"live-{name}", live_message(thread, view, name, text)) for name, text in view.get("live", {}).items() if is_lead(name)]
     out += [(f"c{ts}", card_form(thread["url"], ts, card)) for ts, card in view.get("cards", [])]
-    return out  # the agents at work are shown above the input box (working), not here
+    return out  # other agents at work are shown above the input box (working), not here
 
 
 def talk(thread, view=None, opened=None):
@@ -573,7 +610,7 @@ def pane(thread, index, close, extra=""):
     return (
         f'<div class="pane">{GRIP()}<div class="ph">{avatar(entry["speaker"])}<div><b>{esc(shown(entry["speaker"]))}</b> <span class="tm">{esc(entry["time"][5:])}{to}</span></div>'
         f'<a class="x" href="{esc(close)}" title="{tr("닫기")}">×</a></div><div class="pb">{steps_html(thread["steps"].get(index, ()))}'
-        f'<div class="md">{render_md(entry["text"])}</div>{extra}</div></div>'
+        f'<div class="md">{render_md(without_halt(entry["text"]))}</div>{extra}</div></div>'
     )
 
 

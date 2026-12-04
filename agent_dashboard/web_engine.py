@@ -412,12 +412,16 @@ async def make_digest(thread, key, text):
 
 
 async def decide(client, request, render, look=None, noted=None):
-    """approvals.decide, plus what Slack never offered: a tool outside the allowed ones is put to the user."""
+    """approvals.decide for questions/plans, auto-allow inside the work folder, and a permission card for the rest."""
     tool, run, uid = request.get("tool_name"), request.get("run"), request.get("tool_use_id")
-    if tool in ASK_TOOLS or run in approvals.APPROVED:
+    if refused := core.lead_only(request):
+        return refused
+    if tool in ASK_TOOLS:
         return await _decide(client, request, render, look, noted)
+    if run in approvals.REJECTED:
+        return {"behavior": "deny", "message": t("사용자가 계획을 거부함. 구현하지 말고, 무엇을 바꿀지 사용자에게 물을 것.")}
     allow = {"behavior": "allow", "updatedInput": request.get("input") or {}}
-    if run in ALLOWED:
+    if run in ALLOWED or approvals.after_plan(request) is None:
         return allow
     topic, thread, agent = request.get("channel"), request.get("thread"), request.get("agent")
     section = {"type": "section", "text": {"type": "mrkdwn", "text": t("{agent}: {tool} 실행 허용 요청", agent=agent, tool=tool) + f"\n{cut(request.get('input') or {})}"}}
