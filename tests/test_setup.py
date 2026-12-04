@@ -94,7 +94,7 @@ def roles_page(web, data):
     """The role editor: add, change and delete agents, with their tools, model and role text."""
     agents = lambda: json.loads((data / "agents.json").read_text())
     code, _, page = web.go("GET", "/roles")
-    check("the roles page lists every agent with an edit link", code == 200 and all('/roles?edit=' in page and name in page for name in agents()))
+    check("the roles page lists every agent with an edit link, the sidebar beside them", code == 200 and 'class="side"' in page and all('/roles?edit=' in page and name in page for name in agents()))
     check("the tool list is named for what it does: tools that run without asking, the others asked first", "묻지 않고 실행할 도구" in page and "목록 밖 도구는 실행 전에 물음" in page and "허용 도구 (" not in page)  # the page is Korean by now
     new = {"name": "analyst", "tools": ["Read", "WebSearch"], "model": "sonnet", "prompt": "Role: analyses numbers.\nOutput: tables."}
     for broken, why in (({"name": "a b"}, "a name with a space"), ({"name": "all"}, "a reserved name"), ({"name": "기획자"}, "a name already taken"), ({"prompt": "  "}, "an empty role text"), ({"model": "bad model!"}, "a model name with odd characters")):
@@ -151,7 +151,7 @@ def main():
         good = {"claude_bin": "", "cwd": str(projects), "password": "correct horse battery", "again": "correct horse battery", "language": "en", "bundle": "en"}
         for broken, why in (({"cwd": str(tmp / "nope")}, "missing work folder"), ({"cwd": str(home)}, "the home folder itself"), ({"again": "different"}, "passwords that differ"), ({"password": "short", "again": "short"}, "a too short password"), ({"language": "xx"}, "an unknown language"), ({"claude_bin": str(tmp / "nope")}, "a claude path that does not exist")):
             code, _, page = web.go("POST", "/setup", {**good, **broken})
-            check(f"setup refuses {why} and saves nothing", code == 400 and 'class="warn"' in page and not (data / "settings.json").exists() and not (data / "auth.json").exists())
+            check(f"setup refuses {why} and saves nothing", code == 400 and 'class="side"' not in page and 'class="warn"' in page and not (data / "settings.json").exists() and not (data / "auth.json").exists())
         code, headers, _ = web.go("POST", "/setup", good)
         check("setup saves and goes to the board, signed in", code == 303 and headers.get("Location") == "/" and web.cookie.startswith("ad_session="))
         saved = json.loads((data / "settings.json").read_text())
@@ -163,7 +163,7 @@ def main():
         code, headers, _ = web.go("GET", "/setup")
         check("after setup /setup leads to /settings", code == 303 and headers.get("Location") == "/settings")
         code, _, page = web.go("GET", "/settings")
-        check("/settings shows the saved values", code == 200 and str(projects) in page and 'value="en" selected' in page)
+        check("/settings shows the saved values, the sidebar beside them", code == 200 and 'class="side"' in page and str(projects) in page and 'value="en" selected' in page)
 
         code, _, page = web.go("POST", "/settings", {"claude_bin": "", "cwd": str(projects), "language": "ko", "password": "new long password", "again": "new long password", "current": "wrong"})
         check("a new password in /settings needs the current one", code == 400 and json.loads((data / "settings.json").read_text())["language"] == "en")

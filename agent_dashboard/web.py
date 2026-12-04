@@ -29,6 +29,7 @@ from .i18n import t
 from . import artifacts
 from . import board
 from . import engine as core
+from . import memory
 from . import pages
 from . import push
 from . import skills
@@ -43,7 +44,7 @@ MAX_BODY = 64 * 1024 * 1024  # bytes of one posted form, attachments included
 OPEN_BODY = 64 * 1024  # bytes of a form posted without a session: the login and the first setup
 CHUNK = 64 * 1024  # bytes read at a time from a body that is dropped
 THREAD_PATH = re.compile(r"/t/([^/]+)/([^/]+)(/live|/flow|/say|/stop|/act|/set|/compact|/rename|/archive|/dismiss|/reopen|/star|/move|/branch|/edit|/btw-close|/raw|/file/\d+(?:/page/\d+)?)?")
-TOPIC_PATH = re.compile(r"/c/([^/]+)(/delete|/rename|/shift)?")
+TOPIC_PATH = re.compile(r"/c/([^/]+)(/delete|/rename|/shift|/memory|/memory-delete|/instructions)?")
 INLINE = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")  # shown in the browser; the rest is downloaded
 CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; manifest-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
 PDF_CSP = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; base-uri 'none'"  # a PDF is no page: sent as application/pdf with nosniff
@@ -177,11 +178,12 @@ class Handler(BaseHTTPRequestHandler):
         if first and store.SETUP_DONE:
             return self.send(303, "", location="/settings") if fields is None else self.send(403, "forbidden")
         status = on_loop(setup.claude_status(), setup.VERSION_TIMEOUT + setup.LOGIN_TIMEOUT + 5)
+        side = "" if first else pages.side(self.threads(), engine.topics())  # the form in the right-hand pane, the sidebar to go elsewhere
         if fields is None:
-            return self.send(200, setup_pages.render(status, first))
+            return self.send(200, setup_pages.render(status, first, side=side))
         errors = setup.check(fields, first)
         if errors:
-            return self.send(400, setup_pages.render(status, first, errors, fields))
+            return self.send(400, setup_pages.render(status, first, errors, fields, side))
         signed = setup.save(fields, first)
         session = auth.cookie(auth.new_session(), secure=self.public) if signed else None
         return self.send(303, "", location="/" if first else "/settings", cookie=session)
@@ -191,13 +193,13 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlsplit(self.path).path)
         if fields is None:
             editing = (parse_qs(urlsplit(self.path).query).get("edit") or [None])[0]
-            return self.send(200, setup_pages.render_roles(editing if editing in AGENTS else None))
+            return self.send(200, setup_pages.render_roles(editing if editing in AGENTS else None, side=pages.side(self.threads(), engine.topics())))
         if path.startswith("/roles/") and path.endswith("/delete"):
             name = path[len("/roles/") : -len("/delete")]
             if name not in AGENTS:
                 return self.send(404, "not found")
             if roles.delete_error(name):
-                return self.send(400, setup_pages.render_roles(None, [t(roles.delete_error(name))]))
+                return self.send(400, setup_pages.render_roles(None, [t(roles.delete_error(name))], side=pages.side(self.threads(), engine.topics())))
             roles.delete_agent(name)
             return self.send(303, "", location="/roles")
         one = lambda key: (fields.get(key) or [""])[0].strip()
@@ -211,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         if one("model") and not store.MODEL_RE.fullmatch(one("model")):
             errors.append(t("모델 이름으로 쓸 수 없음: {value}", value=one("model")))
         if errors:
-            return self.send(400, setup_pages.render_roles(editing, errors, fields))
+            return self.send(400, setup_pages.render_roles(editing, errors, fields, pages.side(self.threads(), engine.topics())))
         roles.save_role(name, fields.get("tools") or [], one("model") or None, bool(one("final")), one("prompt"))
         return self.send(303, "", location="/roles")
 
@@ -233,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def topic_page(self, name, notes=()):
         slack = len(engine.slack_logs(name))
-        self.send(200, pages.render_settings(name, self.threads(), engine.topics(), list(AGENTS), core.members_of(name), STATE["cwd"].get(name), store.DEFAULT_CWD, slack, notes))
+        self.send(200, pages.render_settings(name, self.threads(), engine.topics(), list(AGENTS), core.members_of(name), STATE["cwd"].get(name), store.DEFAULT_CWD, slack, notes, memory.items(name), memory.instructions(name)))
 
     def send_file(self, found, number, framed=False):
         """A file an agent uploaded in this session, by its number in the session's list. No path comes from the request.
@@ -364,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         view, kept = engine.view(tid), engine.G
         cards = [(ts, card["blocks"], card["note"]) for ts, card in view["cards"]]
         marks = [kept[key].get(tid) for key in ("closed", "dismissed", "targeted", "titles", "auto_titles", "digests")]
-        return repr((files, view["live"], view["summary"], view["queued"], view["compacting"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"]))
+        return repr((files, view["live"], view["status"], view["summary"], view["queued"], view["compacting"], cards, view["notes"], view["btw"], core.busy(tid), marks, view["files"], view["replying"]))
 
     def digest(self, found):
         """The earlier replies of a session looked at that have no digest yet (older ones, or a reply that just stopped being the last) get one, off this request's way."""
@@ -568,6 +570,14 @@ class Handler(BaseHTTPRequestHandler):
         if action == "/shift":
             on_loop(manage.shift_topic(name, one("to") == "up"))
             return self.send(303, "", location=f"/c/{quote(name)}")
+        if action == "/instructions":
+            memory.set_instructions(name, one("text"))
+            return self.send(303, "", location=f"/c/{quote(name)}")
+        if action == "/memory":
+            return self.send(303, "", location=f"/c/{quote(name)}") if memory.save(name, one("name"), one("text")) else self.send(400, "bad request")
+        if action == "/memory-delete":
+            ok = one("confirm") == "1" and memory.delete(name, one("name"))
+            return self.send(303, "", location=f"/c/{quote(name)}") if ok else self.send(400, "bad request")
         if action == "/delete":
             if one("confirm") != name:
                 return self.send(400, "bad request")

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import approvals
 from . import artifacts
+from . import memory
 from . import board
 from . import engine as core
 from . import runner
@@ -43,7 +44,6 @@ SECRET_RE = re.compile(  # file names never offered as artifacts, whatever folde
 store.STATE_FILE = BASE / "web_state.json"
 STATE.clear()
 STATE.update(store.load_state())
-core.STREAM_INTERVAL = 0  # Slack's limit on message updates does not apply here: live text goes to LIVE as it comes
 G = STATE.setdefault("web", {})
 G.setdefault("threads", {})  # thread id -> topic, for the sessions started here
 G.setdefault("files", {})  # thread id -> files the agents uploaded: {"path", "entry": index of the reply it came with}
@@ -62,6 +62,7 @@ if "read" not in G:  # thread id -> entries the user has seen; the sessions ther
     G["read"] = {thread: len(STATE["threads"].get(thread, [])) for thread in G["threads"]}
 KEY_RE = re.compile(r"\d{1,6}:(m?\d{1,3}|s|e)")  # a waiting item: entry index, then which question of the entry
 LIVE: dict[str, dict] = {}  # thread -> {agent: text written so far}, while its turn runs
+STATUS: dict[tuple, str] = {}  # (thread, agent) -> the status line of its running turn ("작성 중..."), kept apart from its text
 QUEUED: dict[str, list] = {}  # thread -> messages waiting behind a running turn
 ANSWERING: dict[str, list] = {}  # thread -> the waiting messages that answer a question: its card is closed already
 LATER: dict[str, list] = {}  # thread -> commands waiting for the work to reach a turn's end (/compact), shown with the queue
@@ -79,6 +80,7 @@ COMMAND = contextvars.ContextVar("command", default=False)  # this task runs a "
 NOTES: dict[str, list] = {}  # thread -> (time, text, entries before it) of the last answers to commands; shown, never fed to the agents
 BTW: dict[str, list] = {}  # thread -> its open side questions (/btw), shown in a panel of their own: {"time", "agent", "question", "answer"}, answer None while it is made. Memory only, never transcript
 NOTES_KEPT = 5
+REPLYING: set[tuple] = set()  # (thread, agent) whose running turn is writing a message with no tool call so far: its answer, shown as written
 STARTED: dict[tuple, str] = {}  # (thread, agent) -> session id its running turn announced
 HALTED: dict[str, dict] = {}  # thread -> {agent: text it had written} for the turns an interruption is stopping
 PROCS: dict[tuple, object] = {}  # (thread, agent) -> the claude process of its running turn
@@ -142,8 +144,8 @@ def steps_of(event):
 class Traced:
     """A claude process whose output lines are also written to the trace. runner.read_stream reads it as the process."""
 
-    def __init__(self, proc, turn):
-        self.proc, self.turn = proc, turn
+    def __init__(self, proc, turn, started=lambda: None):
+        self.proc, self.turn, self.started = proc, turn, started  # started: called when the main agent begins a new message
 
     @property
     def stdout(self):
@@ -157,6 +159,9 @@ class Traced:
                 event = json.loads(raw)
                 if isinstance(event, dict) and event.get("session_id"):  # known from the first line on: a turn that is
                     STARTED[(thread, agent)] = event["session_id"]  # stopped never reports it at its end
+                replying(thread, agent, event)
+                if isinstance(event, dict) and not event.get("parent_tool_use_id") and (event.get("event") or {}).get("type") == "message_start":
+                    self.started()
                 for item in steps_of(event):
                     trace(topic, thread, {"agent": agent, **item})
                     if store.base(agent) in store.SUMMARY_AGENTS:
@@ -174,8 +179,20 @@ class Traced:
         return await self.proc.wait()
 
 
+def replying(thread, agent, event):
+    """Follow whether the main agent's current message is text with no tool call yet: a tool call or a new message ends that."""
+    if not isinstance(event, dict) or event.get("parent_tool_use_id"):
+        return
+    inner = (event.get("event") or {}) if event.get("type") == "stream_event" else {}
+    tool = (inner.get("content_block") or {}).get("type") == "tool_use" or any(item["type"] == "tool" for item in steps_of(event))
+    if inner.get("type") == "message_start" or tool:
+        REPLYING.discard((thread, agent))
+    elif (inner.get("delta") or {}).get("type") == "text_delta":
+        REPLYING.add((thread, agent))
+
+
 class WebClient:
-    """Stands in for the Slack client: progress goes to LIVE, button messages to CARDS, notices to the log."""
+    """Stands in for the Slack client: button messages go to CARDS, notices to the log. Live text goes to LIVE by live_updater, not through here."""
 
     def __init__(self):
         self.n, self.turns = 0, {}  # message ts -> (thread, agent)
@@ -275,6 +292,8 @@ async def live_turn(client, channel, thread, name, *args, **kwargs):
             watching.cancel()
             summary.clear(thread, name)
         LIVE[thread].pop(name, None)
+        STATUS.pop((thread, name), None)
+        REPLYING.discard((thread, name))
         PROCS.pop((thread, name), None)
         began = STARTED.pop((thread, name), None)
         if began and not STATE["sessions"].get(f"{thread}|{name}"):  # stopped in its first turn: keep the session it had opened
@@ -289,7 +308,57 @@ async def traced_stream(proc, progress):
         PROCS[(thread, name)] = proc
         if name in HALTED.get(thread, {}):  # stopped while its process was being created
             runner.kill(proc)
-    return await _read_stream(Traced(proc, TURN.get()) if TURN.get() else proc, progress)
+    if not TURN.get():
+        return await _read_stream(proc, progress)
+    said = {"before": "", "now": ""}  # read_stream starts its text again at each message: the messages before it are kept here
+
+    def started():
+        said.update(before="\n\n".join(part for part in (said["before"], said["now"]) if part), now="")
+
+    async def kept(text, tool):
+        said["now"] = text
+        await progress("\n\n".join(part for part in (said["before"], text) if part), tool)
+
+    result, junk = await _read_stream(Traced(proc, TURN.get(), started), kept)
+    if result and not result.get("is_error") and said["before"]:  # the result holds the last message only: the reply keeps the ones before it
+        last, before = (result.get("result") or "").strip(), said["before"].strip()
+        if not said["now"].strip() and before.endswith(last):  # the last message wrote nothing: the result repeats the end of the text before, kept once with its control lines
+            whole = uncontrolled(before[: len(before) - len(last)]) + last
+        else:
+            whole = "\n\n".join(part for part in (uncontrolled(before).strip(), last) if part)
+        result = {**result, "result": whole}
+        core.MESSAGE_START[(thread, name)] = len(whole) - len(last)  # the end block of the reply is the last message's (controls)
+    return result, junk
+
+
+def uncontrolled(text):
+    """text without its UPLOAD and STOP lines: the ones before the last message are not orders. HANDOFF and ASK lines stay:
+    away from the end of the reply, the harness asks the agent about them (engine.confirm_orders)."""
+    rules = (store.UPLOAD_RE, STOP_LINE_RE)
+    return "\n".join(line for line in text.split("\n") if not any(rule.fullmatch(line) for rule in rules))
+
+
+def live_updater(client, channel, thread, ts, look):
+    """core.live_updater for the page: the text goes to LIVE whole and as written, the status line to STATUS apart from it.
+
+    Slack's version splits the text into messages and appends the status line to it; neither is wanted here.
+    """
+    name, began, last = client.turns.get(ts, (None, None))[1], time.monotonic(), [time.monotonic()]
+
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(core.HEARTBEAT)
+            if time.monotonic() - last[0] >= core.HEARTBEAT and name in LIVE.get(thread, {}):
+                took = int(time.monotonic() - began)
+                STATUS[(thread, name)] = t("_작업 중... {m}분 {s}초 경과_", m=took // 60, s=took % 60).strip("_")
+
+    async def progress(text, tool, status=None):
+        last[0] = time.monotonic()
+        if name in LIVE.get(thread, {}):
+            LIVE[thread][name] = text
+            STATUS[(thread, name)] = (status or (t("_{tool} 사용 중..._", tool=tool) if tool else t("_작성 중..._"))).strip("_")
+
+    return progress, [ts], heartbeat
 
 
 def recorded(channel_name, thread, speaker, text, kind=None):
@@ -369,6 +438,8 @@ async def decide(client, request, render, look=None, noted=None):
 
 
 core.agent_turn, runner.read_stream, core.record, approvals.decide = live_turn, traced_stream, recorded, decide
+core.live_updater = live_updater
+core.stopped = lambda thread, name: thread in core.STOPPED or name in HALTED.get(thread, {})  # one agent stopped by an interruption too
 core.users_waiting = lambda thread: bool(QUEUED.get(thread) or LATER.get(thread))  # a message sent while a chain runs goes after the running turn, before the handoffs left
 
 
@@ -550,7 +621,7 @@ def halt(thread, name):
     """Stop the running turn of one agent. What it had written is kept in the log as a notice."""
     if name not in LIVE.get(thread, {}):
         return False
-    HALTED.setdefault(thread, {})[name] = re.sub(r"\n?_[^_\n]*_$", "", LIVE[thread][name]).strip()  # without the status line
+    HALTED.setdefault(thread, {})[name] = LIVE[thread][name].strip()  # the status line is kept apart, in STATUS
     if (thread, name) in PROCS:
         runner.kill(PROCS[(thread, name)])
     return True
@@ -710,6 +781,7 @@ async def delete_topic(name):
     target = LOG_DIR / ARCHIVE / f"{name}_{dt.datetime.now():%Y%m%d-%H%M%S}"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(LOG_DIR / name), str(target))
+    memory.archive(name)
     for thread in [key for key, topic in G["threads"].items() if topic == name]:
         del G["threads"][thread]
         G["files"].pop(thread, None)
@@ -726,7 +798,7 @@ def view(thread):
     cards = [(ts, dict(card)) for ts, card in list(CARDS.items()) if card["thread"] == thread]
     sessions = [key.split("|", 1)[1] for key in list(STATE["sessions"]) if key.startswith(f"{thread}|")]
     return {
-        "live": dict(LIVE.get(thread, {})), "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "cards": cards,
+        "live": dict(LIVE.get(thread, {})), "status": {agent: line for (t, agent), line in list(STATUS.items()) if t == thread}, "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "replying": [agent for (t, agent) in list(REPLYING) if t == thread], "cards": cards,
         "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
     }
 

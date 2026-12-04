@@ -27,6 +27,7 @@ async def handle(event, client):
         text = plan.group(1).strip()
     skill = SKILL_RE.fullmatch(text)
     if text.startswith("/") and (not skill or skill.group(1)[1:] in COMMANDS):
+        await channel_name(client, channel)  # known before any run: memory and instructions are kept by the channel's name (engine.topic_of)
         await command(client, channel, thread, text, bool(event.get("thread_ts")))
         return
     members = members_of(channel)

@@ -164,7 +164,6 @@ label { font-size:13px; color:var(--mid); }
 .msg .to { font-size:13px; color:var(--mid); border:1px solid var(--line); border-radius:99px; padding:0 9px; line-height:20px; white-space:nowrap; }
 .msg .body { overflow-wrap:anywhere; }
 .msg.rec .body { color:var(--soft); }
-.msg.live pre.body { margin:0; white-space:pre-wrap; font:inherit; color:var(--mid); }
 .msg .sum { white-space:pre-wrap; }
 .qmark { font-size:13px; font-weight:700; color:var(--accent); white-space:nowrap; }
 .closed { color:var(--soft); font-size:13.5px; display:flex; gap:10px; align-items:center; margin-top:2px; }
@@ -183,8 +182,13 @@ label { font-size:13px; color:var(--mid); }
 .box label { display:block; margin:4px 0; }
 
 /* what waits, and the input box under it */
-.working { display:flex; align-items:center; gap:8px; font-size:13.5px; color:var(--mid); margin:0 22px; padding:4px 0 8px; }
-.working .who { flex:1; min-width:0; }
+.working { font-size:13.5px; color:var(--mid); margin:0 22px; padding:4px 0 8px; }
+.working .who { min-width:0; }
+.working .agents { max-height:40vh; overflow-y:auto; overscroll-behavior:contain; }  /* its own scroll: the input box below stays in view */
+.working .agent + .agent { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+.working .agent .body { margin-top:2px; overflow-wrap:anywhere; }
+.working .agent .status { color:var(--soft); }
+.working .sum { white-space:pre-wrap; }  /* a summary is lines of "- ": kept as lines, as in the talk */
 .working .wait { color:var(--soft); }
 .pulse { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:8px; animation:pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity:.25; } }
@@ -372,6 +376,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .composer { margin-bottom:calc(10px + env(safe-area-inset-bottom)); }
   .composer textarea, input:not([type]), input[type=text], select, .side .settings select { font-size:16px; }  /* under 16px iOS zooms in on focus */
   .working { margin:0 12px; }
+  .working .agents { max-height:32vh; }
   .q { flex-wrap:wrap; }
   .q .t { flex:1 1 0; min-width:0; order:-2; margin:0; }
   .q .acts:last-child, .q > .x { order:-1; flex:none; }

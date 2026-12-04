@@ -14,7 +14,7 @@ from .store import AGENTS, LOG_DIR, base
 
 STALE_HOURS = 6  # a thread of the Slack bot left with the agents for longer than this is shown as stalled
 OLD_DAYS = 3  # waiting items older than this are folded away
-USER, RECORD, STALLED, MAYBE, APPROVAL = "사용자", "결정 기록", "멈춤", "질문일 수 있음", "승인"
+USER, RECORD, STALLED, APPROVAL = "사용자", "결정 기록", "멈춤", "승인"
 STOPPED = ("(중단됨)", "(stopped)")  # what the bot records for a turn the user stopped, in either language
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 WAITING, RUNNING, DONE = "입력 대기", "진행 중", "완료"
@@ -91,9 +91,7 @@ def classify(entry):
         entry["kind"] = entry["stored"] or activity(said)
     asking = [(line, m) for line in said.splitlines() for m in [*ASKING_RE.finditer(line)][-1:]]
     guess = [one_line(line[: m.end()]) for line, m in asking][-GUESS_LIMIT:]  # each line that asks, up to its question mark
-    entry["questions"] = [ask.strip() for ask in ASK_NOTE_RE.findall(said)] if entry["stored"] else guess  # stored: "question | choice | choice"
-    # An agent may ask in its text and leave out the ASK line: the rule of thumb is the safety net.
-    entry["maybe"] = guess if entry["stored"] == ANSWER and entry["kind"] == ANSWER else []
+    entry["questions"] = [ask.strip() for ask in ASK_NOTE_RE.findall(said)] if entry["stored"] else guess  # stored: its ASK lines only, "question | choice | choice"; older messages with no stored type: the lines that ask
     return entry
 
 
@@ -116,7 +114,6 @@ def open_items(entries, closed, targeted):
             continue
         if e["kind"] == QUESTION:
             items += [{**e, **asked(q, bool(e["stored"])), "key": f"{i}:{n}"} for n, q in enumerate(e["questions"] or [e["summary"]])]
-        items += [{**e, "kind": MAYBE, "question": q, "key": f"{i}:m{n}"} for n, q in enumerate(e["maybe"])]
     latest = {item["question"]: item["key"] for item in items}  # an agent that asks again replaces its earlier asking
     answered = {item["question"] for item in items if item["key"] in closed}  # asked again in the same words: already answered
     return [item for item in items if item["key"] not in closed and latest[item["question"]] == item["key"] and item["question"] not in answered]

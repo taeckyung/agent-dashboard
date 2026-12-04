@@ -35,6 +35,11 @@ fd = pathlib.Path(os.environ["FAKE_DIR"])
 def log(extra):
     with open(fd / "calls.jsonl", "a") as f:
         f.write(json.dumps({"cwd": os.getcwd(), "args": args, "prompt": prompt, **extra}) + "\\n")
+if "--system-prompt" in args and "<conversation>" in args[args.index("--system-prompt") + 1]:  # the topic's memory and instructions after a chain
+    with open(fd / "learn_calls.jsonl", "a") as f:
+        f.write(json.dumps({"prompt": prompt}) + "\\n")
+    print(json.dumps({"type": "result", "result": "", "structured_output": {"memories": [{"action": "add", "slug": "slack-fact", "text": "슬랙에서 배운 것"}], "change_instructions": True, "instructions": "슬랙 주제 지시"}}))
+    sys.exit(0)
 if "--json-schema" in args:  # router call
     schema = json.loads(args[args.index("--json-schema") + 1])
     names = schema["properties"]["agents"]["items"]["enum"]
@@ -157,6 +162,12 @@ if "PLANWIDE" in prompt:
     approve([("ExitPlanMode", {"plan": "넓은 계획"})])
     wide = approve([("Bash", {"command": "git push origin main"}), ("Write", {"file_path": "/etc/x", "content": ""}), ("Write", {"file_path": "note.txt", "content": ""}), ("WebFetch", {"url": "https://ex.com"})])
     text = "이후 " + " ".join(d["behavior"] for d in wide)
+if "MIDHAND" in prompt and role == "연구원" and n == 1:  # a handoff line with more words after it: away from the end
+    text += "\\nHANDOFF: 리뷰어\\n덧붙인 말"
+if prompt.startswith(("(하네스 확인)", "(harness check)")) and (fd / "confirmfail").exists():
+    sys.exit(1)
+if prompt.startswith(("(하네스 확인)", "(harness check)")):  # the harness asks about it
+    text = "의도한 넘김임.\\nHANDOFF: 리뷰어"
 if "MAXTURN" in prompt:
     emit({"type": "result", "subtype": "error_max_turns", "is_error": True, "session_id": sid, "errors": ["Reached maximum number of turns (1)"]})
     sys.exit(0)
@@ -199,6 +210,7 @@ os.environ["AGENT_DASHBOARD_HOME"] = str(ROOT)  # the data folder: config.yaml, 
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(ROOT))  # the PyYAML stand-in
 from agent_dashboard import engine  # noqa: E402
+from agent_dashboard import memory  # noqa: E402
 from agent_dashboard import slack_format  # noqa: E402
 from agent_dashboard.slack import bot  # noqa: E402
 
@@ -313,6 +325,13 @@ async def basics(c):
     check("role file and handoff rule in system prompt", "임무: 연구원 역할 본문" in sysp and "HANDOFF: 이름" in sysp)
     check("stream flags passed", all(f in last["args"] for f in ["stream-json", "--verbose", "--include-partial-messages"]))
     check("default cwd from config", last["cwd"] == str(ROOT / "default"))
+    told = json.loads(last["args"][last["args"].index("--settings") + 1])["autoMemoryDirectory"]
+    check("a Slack channel's memory is kept by its log folder (the channel's name), not its id", told == str(ROOT / "memory" / "topic-ai"))
+    for _ in range(100):
+        if memory.instructions("topic-ai"):
+            break
+        await asyncio.sleep(0.05)
+    check("a Slack chain updates the memory and instructions of its log folder", (ROOT / "memory" / "topic-ai" / "slack-fact.md").is_file() and memory.instructions("topic-ai") == "슬랙 주제 지시" and not (ROOT / "memory" / "C1").exists())
     hist = c.history[c.order[n]]
     check("streamed progress then final", hist[0] == "_작업 중..._" and any("초안" in h for h in hist) and any("Read 사용 중" in h for h in hist))
     check("single answer shows no status message", len(p) == 1)
@@ -370,6 +389,19 @@ async def handoffs(c):
     status = [x for x in new if "username" not in x]
     check("status message appears from step 2 and closes", len(status) == 1 and status[0]["text"] == "협업 종료 (2단계)." and status[0]["blocks"] == [])
     check("closer not triggered by a short chain", "정리" not in speakers(new))
+
+    n, made = len(c.order), len(agents_only())
+    await send(c, "@연구원 MIDHAND 넘김 뒤 말", "405.0")
+    new, asked = c.since(n), [r for r in agents_only()[made:] if r["prompt"].startswith("(하네스 확인)")]
+    check("Slack: a handoff line away from the end is asked about once, in the agent's session with Read only", len(asked) == 1 and "--resume" in asked[0]["args"] and asked[0]["args"][asked[0]["args"].index("--tools") + 1] == "Read" and "HANDOFF: 리뷰어" in asked[0]["prompt"])
+    check("Slack: the answer's end decides; the reply keeps its words, the answer noted, the status shown meanwhile", speakers(new) == ["연구원", "리뷰어"] and "덧붙인 말" in new[0]["text"] and "제어 줄 확인: 의도한 넘김임." in new[0]["text"] and "HANDOFF" not in new[0]["text"] and any("제어 줄 확인 중" in x for x in c.history[c.order[n]]))
+
+    (ROOT / "confirmfail").write_text("")
+    n = len(c.order)
+    await send(c, "@연구원 MIDHAND 확인 실패", "407.0")
+    new = c.since(n)
+    (ROOT / "confirmfail").unlink()
+    check("Slack: a failed confirmation: only the reply's own end counts (nothing here), the turn ends normally", speakers(new) == ["연구원"] and "제어 줄 확인 실패" in new[0]["text"])
 
     n = len(c.order)
     await send(c, "@연구원 PING 토론", "410.0")
@@ -916,8 +948,11 @@ async def sessions(c):
     await send(c, "@리뷰어 다른 에이전트", "1200.3", thread="1200.0", **ch)
     sid = bot.STATE["sessions"]["1200.0|연구원"]
     k, n = len(agents_only()), len(c.order)
+    engine.CHANNEL_NAMES.clear()  # as after a restart of the bot: a '/' command comes before any message is recorded
     await send(c, "/compact @연구원", "1200.4", thread="1200.0", **ch)
     row = agents_only()[-1]
+    told = json.loads(flag(row["args"], "--settings"))["autoMemoryDirectory"]
+    check("a '/' command right after a restart runs with the memory of the channel's name, not its id", told == str(ROOT / "memory" / "topic-ai") and not (ROOT / "memory" / "CP").exists())
     check("/compact resumes the named agent's session with /compact", len(agents_only()) == k + 1 and row["prompt"] == "/compact" and flag(row["args"], "--resume") == sid and row["role"] == "연구원")
     check("/compact reports and keeps the session", c.posts[-1]["text"] == "연구원 세션을 압축함." and bot.STATE["sessions"]["1200.0|연구원"] == sid)
     check("/compact is not an agent message", not speakers(c.since(n)) and bot.STATE["threads"]["1200.0"][-1][0] == "리뷰어")

@@ -26,6 +26,7 @@ os.environ.setdefault("AGENT_DASHBOARD_HOME", tempfile.mkdtemp(prefix="agent-das
 Path(os.environ["AGENT_DASHBOARD_HOME"], "settings.json").write_text('{"language": "ko", "setup_done": true}')  # the checks read Korean words
 from agent_dashboard import pages  # noqa: E402
 from agent_dashboard import push  # noqa: E402
+from agent_dashboard import setup_pages  # noqa: E402
 from agent_dashboard.i18n import js_words  # noqa: E402
 from agent_dashboard.styles import CSS  # noqa: E402
 
@@ -67,6 +68,13 @@ def real_dock_page():
         f'<body class="page-main"><div class="app"><div class="main"><div class="scroll"><div class="msgs" id="thread" data-open=""></div><div id="working"></div>'
         f'<div id="dock">{pages.dock(thread)}</div>{pages.composer(PATH + "/say", "답하거나 이어서 지시")}</div></div></div><script src="/app.js"></script></body></html>'
     )
+
+
+def work_html(lines):
+    """The agents at work above the input box, as pages.working draws them: one agent writing lines of text."""
+    thread = {"url": PATH, "web": True, "id": "x", "running": {"개발자": [{"type": "tool", "name": "Bash", "input": "ls -la", "result": "결과"}]}}
+    view = {"live": {"개발자": "\n\n".join(f"줄 {i} " + "가" * 30 for i in range(lines))}, "status": {"개발자": "작성 중..."}, "files": []}
+    return pages.working(thread, view)
 
 
 def phone_page(kind):
@@ -119,6 +127,7 @@ class Handler(BaseHTTPRequestHandler):
     bodies = []  # what was sent with them, as the browser encoded it
     got = []  # the paths of the pages asked for
     side = ""  # the sidebar the /side pages and the live channel give; "" for the default one
+    work_lines, work_v = 80, ""  # the lines the agent of /work-page has written, and the version its live channel gives ("" for none)
     btw, btw_v, stale_served = [], "", 0  # the side questions of /btw-page and the version its live channel gives ("" for none)
 
     def log_message(self, *args):
@@ -144,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, session([]).replace(f'action="{PATH}/say"', 'action="/new"').replace('id="thread"', 'id="list"').encode())
         if path == "/real":  # the sidebar exactly as pages.py makes it
             return self.answer(200, session(Handler.lines, pages.side([], ["general"])).replace(f"{PATH}/", "/real/").encode())
+        if path in ("/settings", "/roles"):  # exactly as web.py serves them
+            real = pages.side([], ["general"])
+            made = setup_pages.render({"path": None, "version": None, "logged_in": None, "why": None}, False, side=real) if path == "/settings" else setup_pages.render_roles(side=real)
+            return self.answer(200, made.encode())
         if path in ("/skills", "/import"):
             return self.answer(200, f'<!doctype html><html><body><div class="app"><div class="main"><h1>{path}</h1></div></div></body></html>'.encode())
         if path == "/tools":
@@ -160,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, session([]).encode())
         if path == "/mobile":  # the dock and the input box exactly as pages.py makes them, a question with long choices waiting
             return self.answer(200, real_dock_page().encode())
+        if path == "/work-page":  # a session page laid out as pages.py makes it, an agent writing above the input box
+            return self.answer(200, phone_page("main").replace('<div id="working"></div>', f'<div id="working">{work_html(Handler.work_lines)}</div>', 1).encode())
         if path in ("/phone-main", "/phone-home", "/phone-inbox"):
             return self.answer(200, phone_page(path[7:]).encode())
         if path.startswith("/phone-file/file/0/page/"):  # a PDF page drawn as an image
@@ -195,6 +210,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, json.dumps({"key": Handler.push_key} if Handler.push_key else {}).encode(), "application/json")
         if path == "/sw.js":
             return self.answer(200, b"", "text/javascript")
+        if path == "/work-page/live" and Handler.work_v and f"v={Handler.work_v}&" not in self.path:
+            items = [[str(i), f"h{i}", f'<div class="msg"><p>메시지 {i}</p></div>'] for i in range(30)]
+            data = {"v": Handler.work_v, "items": items, "dock": "", "working": work_html(Handler.work_lines), "status": "", "need": False, "side": "", "title": "", "btw": "", "js": pages.JS_VERSION}
+            return self.answer(200, json.dumps(data).encode(), "application/json")
         if path.endswith("/live") and Handler.version and f"v={Handler.version}&" not in self.path:
             items = [[str(i), f"h{i}", f'<div class="msg"><p>{text}</p></div>'] for i, text in enumerate(Handler.lines)]
             data = {"v": Handler.version, "items": items, "dock": "", "working": "", "status": "", "need": False, "side": Handler.side, "title": ""}
@@ -554,6 +573,33 @@ def new_session_focus(browser, origin):
     page.close()
 
 
+def working_box(browser, origin):
+    """The agents at work sit above the input box in a block of their own height that follows their text."""
+    at_bottom = "(() => { const b = document.querySelector('#working .agents'); return b.scrollHeight - b.scrollTop - b.clientHeight < 5; })()"
+    rect = lambda page, sel: page.evaluate(f"(() => {{ const r = document.querySelector('{sel}').getBoundingClientRect(); return {{t: r.top, b: r.bottom, h: r.height}}; }})()")
+    for size, label in (({"width": 1200, "height": 700}, "desktop"), ({"width": 412, "height": 800}, "412px")):
+        page = browser.new_page(viewport=size)
+        Handler.work_lines, Handler.work_v = 80, ""
+        page.goto(origin + "/work-page")
+        page.wait_for_selector("#working .agents")
+        agents, area = rect(page, "#working .agents"), rect(page, ".composer textarea")
+        check(f"{label}: the agents at work keep to a block of their own height, the input box below it in view", agents["h"] <= size["height"] * 0.45 and agents["b"] <= area["t"] + 1 and 0 <= area["t"] and area["b"] <= size["height"])
+        check(f"{label}: a page opened while an agent writes shows its latest text", page.evaluate(at_bottom))
+        Handler.work_lines, Handler.work_v = 120, f"w-{label}"
+        page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 119')")
+        check(f"{label}: as the text grows, the block follows its end", page.evaluate(at_bottom))
+        page.click("#working .agent details.step summary")
+        Handler.work_lines, Handler.work_v = 125, f"w1-{label}"
+        page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 124')")
+        check(f"{label}: a step opened stays open as the text comes in", page.evaluate("document.querySelector('#working .agent details.step').open"))
+        page.evaluate("document.querySelector('#working .agents').scrollTop = 0")
+        Handler.work_lines, Handler.work_v = 130, f"w2-{label}"
+        page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 129')")
+        check(f"{label}: scrolled up to read, the block stays where the user put it", page.evaluate("document.querySelector('#working .agents').scrollTop") == 0)
+        Handler.work_v = ""
+        page.close()
+
+
 def settings(browser, origin):
     page = browser.new_page(viewport={"width": 1200, "height": 700})
     Handler.lines, Handler.version = ["메시지"], ""
@@ -573,6 +619,16 @@ def settings(browser, origin):
     page.click('.settings a[href="/skills"]')
     page.wait_for_function("document.querySelector('h1')?.textContent === '/skills'")
     check("skills opens from the settings, the theme staying", theme() == "dark")
+    for link, title in (("/settings", "설정"), ("/roles", "역할")):
+        page.goto(origin + "/real")
+        page.click("details.settings > summary")
+        page.click(f'.settings a[href="{link}"]')
+        page.wait_for_function(f"location.pathname === '{link}' && document.title === '{title}'")
+        side, main = page.locator(".side").bounding_box(), page.locator(".main").bounding_box()
+        check(f"{link} opens in the right-hand pane, the sidebar keeping its list", side and main and main["x"] >= side["x"] + side["width"] - 1 and main["width"] > 600 and page.is_visible('.side [data-topic="general"]') and page.locator(".main form.skillform").count() == 1)
+        page.go_back()
+        page.wait_for_function("location.pathname === '/real'")
+        check(f"back from {link} returns to the page before it", page.is_visible(".msg") and page.locator(".main form.skillform").count() == 0)
     page.goto(origin + "/real")
     accent = lambda: page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()")
     seen = {(background(), accent())}
@@ -1102,6 +1158,7 @@ def main():
         new_session_focus(browser, origin)
         app_badge(browser, origin)
         settings(browser, origin)
+        working_box(browser, origin)
         stop_button(browser, origin)
         dictation(browser, origin)
         mobile(browser, origin)

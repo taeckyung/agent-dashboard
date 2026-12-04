@@ -42,8 +42,8 @@ def password_part(first):
     )
 
 
-def render(status, first, errors=(), fields=None):
-    """status: setup.claude_status(). fields: what was posted, shown again after an error."""
+def render(status, first, errors=(), fields=None, side=""):
+    """status: setup.claude_status(). fields: what was posted, shown again after an error. side: the sidebar, left of the form (none on first run)."""
     one = lambda key, default="": ((fields or {}).get(key) or [default])[0]
     language = one("language", store.LANG)
     bundle = one("bundle", language if language in store.BUNDLES else "en")
@@ -65,11 +65,11 @@ def render(status, first, errors=(), fields=None):
         + ("" if first else '<a class="btn" href="/">×</a>')
         + "</div></form>"
     )
-    return page(title, "main", [f'<div class="main"><div class="scroll"><div class="pad">{form}</div></div></div>'])
+    return page(title, "main", [side, f'<div class="main"><div class="scroll"><div class="pad">{form}</div></div></div>'] if side else [f'<div class="main"><div class="scroll"><div class="pad">{form}</div></div></div>'])
 
 
-def render_roles(editing=None, errors=(), fields=None):
-    """The agents and the form that adds or changes one. editing: the name being changed, or None for a new agent."""
+def render_roles(editing=None, errors=(), fields=None, side=""):
+    """The agents and the form that adds or changes one. editing: the name being changed, or None for a new agent. side: the sidebar, left of them."""
     one = lambda key, default="": ((fields or {}).get(key) or [default])[0]
     rows = "".join(
         f'<div class="row skill"><div class="t"><span>{esc(name)}{" · " + esc(t("진행 담당")) if name == store.LEAD else ""}</span>'
@@ -102,7 +102,7 @@ def render_roles(editing=None, errors=(), fields=None):
         f'<div class="line"><button class="btn pri">{esc(t("저장"))}</button>{cancel}</div></form>'
     )
     main = f'<div class="main"><div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
-    return page(t("역할"), "main", [main])
+    return page(t("역할"), "main", [side, main] if side else [main])
 
 
 def role_line(name):

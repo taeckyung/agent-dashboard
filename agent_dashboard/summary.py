@@ -103,7 +103,7 @@ async def reply(text):
     return await call(REPLY_PROMPT_EN if store.LANG == "en" else REPLY_PROMPT, f"<reply>\n{text[:REPLY_INPUT]}\n</reply>")
 
 
-async def call(system, prompt, schema=None):
+async def call(system, prompt, schema=None, timeout=TIMEOUT):
     """One call to the cheap model with nothing of the user's setup loaded. Returns its answer, or None.
 
     schema: the answer is the object it describes (no preamble around it), or None when the model gave none.
@@ -114,7 +114,7 @@ async def call(system, prompt, schema=None):
     cwd = WORK_DIR / "summary"
     cwd.mkdir(parents=True, exist_ok=True)
     try:
-        out = await runner.call(cmd, cwd, prompt.encode(), TIMEOUT)  # a cancelled call (the turn ended) is killed
+        out = await runner.call(cmd, cwd, prompt.encode(), timeout)  # a cancelled call (the turn ended) is killed
         result = json.loads(out)
         if result.get("is_error"):
             raise ValueError(f"error result: {out[:200]!r}")

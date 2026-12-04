@@ -188,7 +188,7 @@ def question_row(thread, item, back="", kind=False, link=None):
     if thread["web"] and item.get("options"):
         form = esc(f"pick-{thread['id']}")
         acts += '<span class="acts">' + "".join(f'<label class="btn opt"><input type="radio" name="pick|{esc(item["key"])}" value="{esc(o)}" form="{form}">{esc(o)}</label>' for o in item["options"]) + "</span>"
-    if thread["web"] and item["kind"] in (QUESTION, "질문일 수 있음"):
+    if thread["web"] and item["kind"] == QUESTION:
         acts += f'<a class="btn txt" href="{url}?answer={quote(item["key"])}#say">{tr("직접 답하기")}</a>'
     acts += f'<form class="acts" method="post" action="{url}/dismiss">{key}<button class="x" title="{tr("답하지 않고 닫기")}">×</button></form>'
     return f'{row}{lead}{text}{acts}</div>'
@@ -210,19 +210,37 @@ def dock(thread):
     return f'<div class="dock">{parts}{pick_form(thread)}</div>' if parts else ""
 
 
+def agent_at_work(thread, view, name, text):
+    """One agent at work, above the input box: who, its last tool and its status line; then its text as written, its summary
+    or its steps and text; the rest folded. A summarized agent writing with no tool call so far shows its text in front."""
+    tools = [s for s in thread["running"].get(name, []) if s.get("type") == "tool"]
+    status = view.get("status", {}).get(name)
+    shown = f' <span class="status">{esc(status)}</span>' if status else ""
+    head = f'<div class="who"><span class="pulse"></span><b>{esc(name)}</b> {tr("작업 중")}{" · " + esc(tools[-1]["name"]) if tools else ""}{shown}</div>'
+    steps = steps_html(thread["running"].get(name, [])[-5:])
+    made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])  # written so far in this turn
+    body, fold = f'{steps}{live_body(text)}', ""
+    if base(name) in store.SUMMARY_AGENTS and name in view.get("replying", ()):  # its answer: the text as written in front, the steps folded under it
+        body, fold = live_body(text), steps
+    elif base(name) in store.SUMMARY_AGENTS and view.get("summary", {}).get(name):  # the summary in front, the raw steps and text folded; none yet: shown as they are
+        body, fold = f'<div class="body sum">{esc(view["summary"][name])}</div>', body
+    folded = f'<details class="step" data-k="raw-{esc(name)}"><summary>{tr("원문")}</summary>{fold}</details>' if fold else ""  # the raw fold last, at the lower left
+    return f'<div class="agent" data-agent="{esc(name)}">{head}{body}{made}{folded}</div>'
+
+
 def working(thread, view):
-    """Who works right now and on what. The input box below it stops them: its send button turns into a stop button while it is empty."""
+    """Who works right now and on what, each agent with its text, summary or steps: the talk holds finished messages only.
+    The input box below it stops them: its send button turns into a stop button while it is empty."""
+    agents = "".join(agent_at_work(thread, view, name, text) for name, text in view.get("live", {}).items())
     lines = []
-    for name in view.get("live", {}):
-        tools = [s for s in thread["running"].get(name, []) if s.get("type") == "tool"]
-        lines.append(f'<span class="pulse"></span><b>{esc(name)}</b> {tr("작업 중")}{" · " + esc(tools[-1]["name"]) if tools else ""}')
     if view.get("compacting"):
         lines.append(f'<span class="pulse"></span><b>{esc(view["compacting"])}</b> {tr("세션 압축 중")}')
     answering = view.get("answering", [])
     lines += [f'<span class="wait">{tr("답 전달 대기 중:") if text in answering else tr("대기:")} {esc(one_line(text))}</span>' for text in view.get("queued", [])]
-    if not thread["web"] or not (lines or view.get("cards")):
+    if not thread["web"] or not (agents or lines or view.get("cards")):
         return ""
-    return f'<div class="working"><div class="who">{"<br>".join(lines) or tr("응답을 기다리는 요청 있음")}</div></div>'
+    who = f'<div class="who">{"<br>".join(lines)}</div>' if lines else "" if agents else f'<div class="who">{tr("응답을 기다리는 요청 있음")}</div>'
+    return '<div class="working">' + (f'<div class="agents">{agents}</div>' if agents else "") + f'{who}</div>'
 
 
 def composer(action, placeholder, topic=None, answering=None):
@@ -314,8 +332,22 @@ def render_topic(topic, threads, topics, members, archived=False):
     return page(label(topic), "main", [side(threads, topics, topic), main])
 
 
-def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, slack_sessions, notes=()):
-    """Agents and work folder of a topic, and the two-step delete."""
+def memory_html(topic, items):
+    """The topic's memory: each file folded, its text editable; every file but the index can be deleted after a confirmation."""
+    url = f"/c/{quote(topic)}"
+    rows = "".join(
+        f'<details class="step"><summary>{esc(name)}</summary><form class="skillform" method="post" action="{url}/memory"><input type="hidden" name="name" value="{esc(name)}">'
+        f'<textarea name="text" rows="10">{esc(text)}</textarea><button class="btn">{tr("저장")}</button></form>'
+        + ("" if name == "MEMORY.md" else f'<form class="line" method="post" action="{url}/memory-delete"><input type="hidden" name="name" value="{esc(name)}">'
+           f'<label><input type="checkbox" name="confirm" value="1" required> {tr("이 항목을 지우는 데 동의")}</label><button class="btn danger">{tr("지우기")}</button></form>')
+        + "</details>"
+        for name, text in items
+    )
+    return f'<h2>{tr("메모리")}</h2>' + (rows or f'<p class="hint">{tr("저장된 메모리 없음")}</p>')
+
+
+def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, slack_sessions, notes=(), memory=(), instructions=""):
+    """Agents, work folder, instructions and memory of a topic, and the two-step delete."""
     count = sum(t["channel"] == topic for t in threads)  # archived sessions move with the topic too
     boxes = "".join(f'<label><input type="checkbox" name="agents" value="{esc(a)}"{" checked" if a in members else ""}> {esc(a)}</label>' for a in agents)
     slack = f" {tr('이 중')} {slack_sessions}{tr('개는 Slack에서 시작한 세션: Slack에서 이어 쓰면 같은 이름의 폴더가 새로 생김.')}" if slack_sessions else ""
@@ -332,7 +364,9 @@ def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, s
         + f'<form method="post" action="/c/{quote(topic)}"><h2>{tr("에이전트")}</h2><div class="line">{boxes}</div><p class="hint">{tr("아무도 고르지 않으면 전원.")}</p>'
         f'<h2>{tr("작업 폴더")}</h2><input name="cwd" size="60" value="{esc(cwd or "")}" placeholder="{esc(default_cwd or tr("역할별 기본 폴더"))}">'
         f'<p class="hint">{tr("비우면 기본 폴더. 없는 폴더는 적용되지 않음. 다음 메시지부터 적용.")}</p><button class="btn pri">{tr("저장")}</button></form>'
-        f'<h2>{tr("주제 지우기")}</h2><form method="post" action="/c/{quote(topic)}/delete">'
+        + f'<h2>{tr("주제 지시문")}</h2><form class="skillform" method="post" action="/c/{quote(topic)}/instructions"><textarea name="text" rows="6">{esc(instructions)}</textarea><button class="btn">{tr("저장")}</button></form>'
+        + memory_html(topic, memory)
+        + f'<h2>{tr("주제 지우기")}</h2><form method="post" action="/c/{quote(topic)}/delete">'
         f'<p class="hint">{tr("세션")} {count}{tr("개의 기록을 보관 폴더(logs/_archive)로 옮김. 파일은 삭제하지 않음.")}{slack}</p>'
         f'<div class="line"><label><input type="checkbox" name="confirm" value="{esc(topic)}" required> {esc(label(topic))} {tr("주제를 지우는 데 동의")}</label>'
         f'<button class="btn danger">{tr("지우기")}</button></div></form>'
@@ -480,6 +514,11 @@ def card_form(url, ts, card):
     return f'<form class="box need" method="post" action="{esc(url)}/act"><b class="ttl">{esc(card["text"])}</b>{"".join(parts)}<div class="acts">{"".join(buttons)}</div>{note}</form>'
 
 
+def live_body(text):
+    """Live text drawn as Markdown, as the reply will be: a code block still open is a code block already."""
+    return f'<div class="body md">{mdhtml.render(text) if text else "…"}</div>'
+
+
 def talk_items(thread, view=None, opened=None):
     """The messages of a session as (key, html): the page replaces only the parts that changed."""
     view, out, day = view or {}, [], None
@@ -493,14 +532,7 @@ def talk_items(thread, view=None, opened=None):
         out.append((f"m{i}", message(i, entry, thread, opened, view.get("files", ()), i == final)))
     out += [(f"n{n}", html) for n, html, at in notes if at >= len(thread["entries"])]
     out += [(f"c{ts}", card_form(thread["url"], ts, card)) for ts, card in view.get("cards", [])]
-    for name, text in view.get("live", {}).items():
-        steps = steps_html(thread["running"].get(name, [])[-5:])
-        made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])  # written so far in this turn
-        body = f'{steps}<pre class="body">{esc(text or "…")}</pre>'
-        if base(name) in store.SUMMARY_AGENTS:  # the summary in front, the raw steps and text folded under it
-            body, made = f'<div class="body sum">{esc(view.get("summary", {}).get(name) or tr("요약 준비 중"))}</div>{made}', f'<details class="step"><summary>{tr("원문")}</summary>{body}</details>'  # the raw fold last, at the lower left
-        out.append((f"l{name}", f'<div class="msg live">{avatar(name)}<div><div class="l1"><span class="nm">{esc(name)}</span><span class="tm">{tr("작성 중")}</span></div>{body}{made}</div></div>'))
-    return out
+    return out  # the agents at work are shown above the input box (working), not here
 
 
 def talk(thread, view=None, opened=None):

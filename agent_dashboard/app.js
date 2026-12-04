@@ -146,7 +146,7 @@
     have.forEach(node => node.remove());
     for (const id of ["dock", "working"]) {
       const node = document.getElementById(id);
-      if (node && node.innerHTML !== data[id]) node.innerHTML = data[id];
+      if (node && node.innerHTML !== data[id]) id === "working" ? showWork(node, data[id]) : node.innerHTML = data[id];
     }
     const btw = document.getElementById("btwbody");  // the /btw panel: the answer fills it in place
     if (typeof data.btw === "string" && !btw !== !data.btw && !$(".pane:not(.btw)")) { go(location.href, false); return; }  // opened or shut elsewhere: draw the page again
@@ -168,6 +168,18 @@
       showTheme();
       showBadge();
     }
+  }
+
+  // The agents at work above the input box: their folds stay as opened (the raw fold by its key, a step by its line), and their own
+  // scroll follows the text while it is at the bottom.
+  function showWork(node, html) {
+    const box = node.querySelector(".agents"), follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 30, top = box?.scrollTop;
+    const keyOf = d => (d.closest("[data-agent]")?.dataset.agent || "") + "\n" + (d.dataset.k || d.querySelector("summary")?.textContent || "");
+    const open = new Set([...node.querySelectorAll("details[open]")].map(keyOf));
+    node.innerHTML = html;
+    node.querySelectorAll("details").forEach(d => { if (open.has(keyOf(d))) d.open = true; });
+    const now = node.querySelector(".agents");
+    if (now) now.scrollTop = follow ? now.scrollHeight : top;
   }
 
   // Ask the server for the session; it answers as soon as something differs from the version we hold.
@@ -809,6 +821,8 @@
     hearing = null;
     const box = $("#thread");
     if (box) { box.scrollTop = talk === null ? box.scrollHeight : talk; live(box, watch.signal); } else refresh(watch.signal);
+    const work = $("#working .agents");
+    if (work) work.scrollTop = work.scrollHeight;  // a page opened while agents work: their latest text in view
     document.querySelectorAll("form.composer").forEach(composer);
     showFolds();
     showPush();

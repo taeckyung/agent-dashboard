@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import approvals, runner, store
+from . import approvals, controls, learn, memory, runner, store
 from .activity import ANSWER, ERROR, ERROR_RE, QUESTION, ask_note
 from .i18n import t
 from .slack_format import chunks, to_mrkdwn
@@ -68,6 +68,8 @@ def help_text():
 EMPTY = "(빈 응답)"  # what a turn without text gives back; compared, so never translated
 LOCKS: dict[str, asyncio.Lock] = {}
 STOPPED: set[str] = set()
+MESSAGE_START: dict[tuple, int] = {}  # (thread, agent) -> where the last message begins in its reply, when the front joined several (the web)
+CONFIRM_TOOLS = "Read"  # the only tool of the harness's question about control lines: it answers, it does no work
 STOPS: dict[str, int] = {}  # thread -> number of stops, so queued messages can tell they were cancelled
 RUNNING: dict[str, set] = {}  # thread -> claude processes of the turns in progress
 TASKS: set[asyncio.Task] = set()
@@ -200,7 +202,10 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     what is not on the list is refused without asking.
     """
     cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-    cmd += ["--append-system-prompt", system_prompt(name, members), "--add-dir", str(INBOX)]
+    topic = topic_of(channel)  # memory and instructions are kept by the topic's log folder: Slack passes the channel's id
+    told = memory.instructions(topic) if topic else ""  # the topic's instructions, after the role
+    told = f"\n\n{t('이 주제의 지시문:')}\n{told}" if told else ""
+    cmd += ["--append-system-prompt", system_prompt(name, members) + told, "--add-dir", str(INBOX)]
     agent = AGENTS[base(name)]
     if tools:
         cmd += ["--tools", tools, "--allowedTools", tools, "--strict-mcp-config"]
@@ -217,6 +222,8 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
         cmd += ["--max-turns", str(MAX_TURNS)]
     if session_id:
         cmd += ["--resume", session_id] + (["--fork-session"] if fork else [])
+    if topic:  # the topic's own memory, shared by its sessions
+        cmd += ["--settings", memory.settings(topic, STATE["cwd"].get(channel) or store.DEFAULT_CWD)]
     # A permission host is what makes AskUserQuestion and ExitPlanMode available with -p.
     run = f"{thread}|{name}|{time.monotonic_ns()}"
     context = {"channel": channel, "thread": thread, "agent": name, "run": run, "cwd": str(cwd)}
@@ -275,12 +282,12 @@ def live_updater(client, channel, thread, ts, look):
             except Exception as exc:
                 print(f"heartbeat update failed: {exc!r}", flush=True)
 
-    async def progress(text, tool):
+    async def progress(text, tool, status=None):
         nonlocal last, shown
-        if time.monotonic() - last < STREAM_INTERVAL:
+        if time.monotonic() - last < STREAM_INTERVAL and not status:  # a status of its own is shown at once
             return
         last = time.monotonic()
-        status = t("_{tool} 사용 중..._", tool=tool) if tool else t("_작성 중..._")
+        status = status or (t("_{tool} 사용 중..._", tool=tool) if tool else t("_작성 중..._"))
         try:
             parts = chunks(to_mrkdwn(text), LIVE_CHUNK)
             while len(sent) < len(parts):
@@ -344,6 +351,7 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     progress, sent, heartbeat = live_updater(client, channel, thread, live["ts"], look)
     beat, began = asyncio.create_task(heartbeat()), time.monotonic()
     print(f"turn start {name} thread {thread}", flush=True)
+    MESSAGE_START.pop((thread, name), None)  # left by a run that failed before its reply was settled: never read for this one
     try:
         session = STATE["sessions"].get(key)
         reply, session_id = await run_claude(name, prompt, members, session, cwd, progress, thread, channel, plan)
@@ -353,12 +361,15 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     finally:
         beat.cancel()
         print(f"turn end {name} thread {thread} after {time.monotonic() - began:.0f}s", flush=True)
-    uploads = UPLOAD_RE.findall(reply)
-    wanted = [n for line in HANDOFF_RE.findall(reply) for n in re.split(r"[,\s@]+", line)]
+    orders, note, session_id, sending = await settle_orders(name, members, session_id, cwd, progress, thread, channel, reply)
+    uploads = UPLOAD_RE.findall(reply) if sending else []
+    wanted = [n for line in HANDOFF_RE.findall(orders) for n in re.split(r"[,\s@]+", line)]
     handoff = list(dict.fromkeys(n for n in wanted if INSTANCE_RE.fullmatch(n) and base(n) in members and n != name))
-    asks = ASK_RE.findall(reply)
-    text = HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip() or t("(본문 없음)")
+    asks = ASK_RE.findall(orders)
+    text = (controls.without_orders(reply) if note else HANDOFF_RE.sub("", UPLOAD_RE.sub("", ASK_RE.sub("", reply))).strip()) or t("(본문 없음)")
     kind = ERROR if ERROR_RE.match(text) else QUESTION if asks else ANSWER
+    if note:
+        text += "\n\n" + note
     text += "".join("\n\n" + ask_note(ask) for ask in asks)
     if handoff:
         text += "\n\n" + t("_→ {names}에게 넘김_", names=", ".join(handoff))
@@ -367,6 +378,41 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     await deliver(client, channel, thread, sent, chunks(to_mrkdwn(text)), look)
     await upload_files(client, channel, thread, uploads, cwd)
     return handoff
+
+
+def stopped(thread, name):
+    """Whether the user stopped this agent's turn. The web stops one agent too (web_engine.halt)."""
+    return thread in STOPPED
+
+
+async def settle_orders(name, members, session_id, cwd, progress, thread, channel, reply):
+    """What the HANDOFF and ASK lines of a reply come to. Returns (orders, note, session id, whether its uploads go).
+
+    orders: the text whose control lines count. note: the line put under the reply, "" when nothing was asked.
+    HANDOFF or ASK lines away from the end of the last message, outside code blocks: the agent is asked once, in its
+    session and with Read only, what it meant. Then only the end of its answer counts; of the reply itself when the
+    question failed; nothing at all when the user stopped the turn meanwhile.
+    """
+    start = MESSAGE_START.pop((thread, name), 0)
+    stray = controls.stray(reply, start)
+    if not stray:
+        return reply, "", session_id, True
+    await progress(reply, None, t("_제어 줄 확인 중..._"))
+
+    async def quiet(text, tool):  # the answer is not shown while it is written: the reply stays in view
+        pass
+
+    try:
+        answer, session_id = await run_claude(name, controls.question(stray), members, session_id, cwd, quiet, thread, channel, tools=CONFIRM_TOOLS)
+    except Exception as exc:
+        print(f"control line question failed: {exc!r}", flush=True)
+        answer = None
+    again = MESSAGE_START.pop((thread, name), 0)  # the answer's own last message
+    if stopped(thread, name):
+        return "", t("_제어 줄 확인 중 멈춤: 넘김과 질문 없음_"), session_id, False
+    if answer is None or ERROR_RE.match(answer):  # the run failed
+        return controls.end_block(reply, start), controls.note(None), session_id, True
+    return controls.end_block(answer, again), controls.note(answer), session_id, True
 
 
 def called_in(text, members):
@@ -378,6 +424,11 @@ def called_in(text, members):
 def members_of(channel):
     """Agents of a channel. A channel with no explicit selection gets every agent."""
     return [m for m in STATE["channels"].get(channel, []) if m in AGENTS] or list(AGENTS)
+
+
+def topic_of(channel):
+    """The log folder of a channel: its name, once channel_name looked it up (the web passes the folder itself)."""
+    return CHANNEL_NAMES.get(channel, channel) if channel else ""
 
 
 async def channel_name(client, channel):
@@ -667,6 +718,7 @@ async def run_chain(client, channel, thread, starters, members, slash=None, plan
     once the chain of that message is over.
     """
     STOPPED.discard(thread)
+    begin = len(STATE["threads"].get(thread, []))
     step, spoken, status, current, yielded = 0, set(), None, starters, False
     while current and thread not in STOPPED and step < MAX_ROUNDS:
         if step and users_waiting(thread):
@@ -690,6 +742,10 @@ async def run_chain(client, channel, thread, starters, members, slash=None, plan
         if current and step >= MAX_ROUNDS and thread not in STOPPED:
             done = t("최대 단계({n})에 도달해 멈춤. 이어가려면 메시지를 보낼 것.", n=MAX_ROUNDS)
         await client.chat_update(channel=channel, ts=status["ts"], text=done, blocks=[])
+    if step and thread not in STOPPED:  # the chain's talk, from the user's message that started it
+        talk = STATE["threads"].get(thread, [])
+        begin = next((i for i in range(begin - 1, -1, -1) if talk[i][0] == "사용자"), begin)
+        learn.start(topic_of(channel), list(talk[begin:]), STATE["cwd"].get(channel) or store.DEFAULT_CWD)
     held = [] if yielded or thread in STOPPED or users_waiting(thread) else resume(thread)
     if held:  # the handoffs that waited for this chain: a chain of their own, with its own steps
         await run_chain(client, channel, thread, held, members)
