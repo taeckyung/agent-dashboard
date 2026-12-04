@@ -73,7 +73,7 @@ def real_dock_page():
 def work_html(lines):
     """The agents at work above the input box, as pages.working draws them: one agent writing lines of text."""
     thread = {"url": PATH, "web": True, "id": "x", "running": {"개발자": [{"type": "tool", "name": "Bash", "input": "ls -la", "result": "결과"}]}}
-    view = {"live": {"개발자": "\n\n".join(f"줄 {i} " + "가" * 30 for i in range(lines))}, "status": {"개발자": "작성 중..."}, "files": []}
+    view = {"live": {"개발자": "\n\n".join(f"줄 {i} " + "가" * 30 for i in range(lines)), "연구원": "조사 중"}, "status": {"개발자": "작성 중..."}, "since": {"개발자": time.time() - 83, "연구원": time.time() - 5}, "files": []}
     return pages.working(thread, view)
 
 
@@ -227,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, b"", "text/javascript")
         if path == "/work-page/live" and Handler.work_v and f"v={Handler.work_v}&" not in self.path:
             items = [[str(i), f"h{i}", f'<div class="msg"><p>메시지 {i}</p></div>'] for i in range(30)]
-            data = {"v": Handler.work_v, "items": items, "dock": "", "working": work_html(Handler.work_lines), "status": "", "need": False, "side": "", "title": "", "btw": "", "js": pages.JS_VERSION}
+            data = {"v": Handler.work_v, "items": items, "dock": "", "working": work_html(Handler.work_lines), "status": "", "need": False, "side": "", "title": "", "btw": "", "js": pages.JS_VERSION, "now": time.time()}
             return self.answer(200, json.dumps(data).encode(), "application/json")
         if path == "/lead-live":
             return self.answer(200, pages.render_session(lead_thread(Handler.lead_entries), [], ["general"], Handler.lead_view).encode())
@@ -595,7 +595,6 @@ def new_session_focus(browser, origin):
 
 def working_box(browser, origin):
     """The agents at work sit above the input box in a block of their own height that follows their text."""
-    at_bottom = "(() => { const b = document.querySelector('#working .agents'); return b.scrollHeight - b.scrollTop - b.clientHeight < 5; })()"
     rect = lambda page, sel: page.evaluate(f"(() => {{ const r = document.querySelector('{sel}').getBoundingClientRect(); return {{t: r.top, b: r.bottom, h: r.height}}; }})()")
     for size, label in (({"width": 1200, "height": 700}, "desktop"), ({"width": 412, "height": 800}, "412px")):
         page = browser.new_page(viewport=size)
@@ -604,10 +603,8 @@ def working_box(browser, origin):
         page.wait_for_selector("#working .agents")
         agents, area = rect(page, "#working .agents"), rect(page, ".composer textarea")
         check(f"{label}: the agents at work keep to a block of their own height, the input box below it in view", agents["h"] <= size["height"] * 0.45 and agents["b"] <= area["t"] + 1 and 0 <= area["t"] and area["b"] <= size["height"])
-        check(f"{label}: a page opened while an agent writes shows its latest text", page.evaluate(at_bottom))
         Handler.work_lines, Handler.work_v = 120, f"w-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 119')")
-        check(f"{label}: as the text grows, the block follows its end", page.evaluate(at_bottom))
         check(f"{label}: before any summary only the latest 3 lines show, the older ones gone", page.evaluate("(() => { const s = document.querySelector('#working .agent .body.sum'); return s.textContent.split('\\n').length === 3 && s.textContent.includes('줄 119') && !s.textContent.includes('줄 116'); })()"))
         page.evaluate("document.querySelector('#working .agent .body.sum > div').textContent = '가'.repeat(3000) + '끝'")  # one paragraph with no line break
         check(f"{label}: a long paragraph is clipped to 3 screen lines, its end in view", page.evaluate("""(() => {
@@ -622,12 +619,66 @@ def working_box(browser, origin):
         Handler.work_lines, Handler.work_v = 125, f"w1-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 124')")
         check(f"{label}: a step opened stays open as the text comes in", page.evaluate("document.querySelector('#working .agent details.step').open"))
-        page.evaluate("document.querySelector('#working .agents').scrollTop = 0")
+        cards = page.evaluate("[...document.querySelectorAll('#working .agent')].map(c => { const r = c.getBoundingClientRect(); return [r.left, r.top, r.width]; })")
+        check(f"{label}: agents at work are cards of one width side by side on one row", len(cards) == 2 and cards[0][2] == cards[1][2] == 280 and cards[0][1] == cards[1][1] and cards[1][0] > cards[0][0])
+        page.evaluate("document.querySelector('#working .agents').scrollLeft = 60")
         Handler.work_lines, Handler.work_v = 130, f"w2-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 129')")
-        check(f"{label}: scrolled up to read, the block stays where the user put it", page.evaluate("document.querySelector('#working .agents').scrollTop") == 0)
+        if label == "412px":
+            check(f"{label}: the row of cards stays where it was scrolled sideways", page.evaluate("document.querySelector('#working .agents').scrollLeft") > 0)
+        clock = page.evaluate("[...document.querySelectorAll('#working .agent .el')].map(e => e.textContent)")
+        check(f"{label}: each card shows the time its agent has worked, from its start (m:ss)", len(clock) == 2 and re.fullmatch(r"1:2\d", clock[0]) and re.fullmatch(r"0:0\d", clock[1]))
+        try:
+            page.wait_for_function("t => document.querySelector('#working .agent .el').textContent !== t", arg=clock[0], timeout=3000)
+            moved = True
+        except Exception:
+            moved = False
+        check(f"{label}: the time moves on by itself each second", moved)
         Handler.work_v = ""
         page.close()
+
+
+def chat_width(browser, origin):
+    """The talk, the agents at work and the input box stop at one width in the middle of a wide window; a phone's question box leaves the talk over half."""
+    page = browser.new_page(viewport={"width": 1920, "height": 1000})
+    Handler.work_lines, Handler.work_v = 5, ""
+    page.goto(origin + "/work-page")
+    page.wait_for_selector("#working .agents")
+    box = lambda sel: page.evaluate(f"{BOX}({sel!r})")
+    main = box(".main")
+    for sel in ("#thread > .msg", "#working .working", ".composer"):
+        b = box(sel)
+        check(f"full screen: {sel} is at most 830px wide and centred in the main column", b["r"] - b["l"] <= 830 and abs((b["l"] + b["r"]) / 2 - (main["l"] + main["r"]) / 2) <= 2)
+    item = {"key": "3:0", "kind": pages.QUESTION, "speaker": "개발자", "question": "웹 서버 재시작을 어떻게 할까요? 진행 중인 작업이 끊길 수 있음",
+            "options": ["1분 뒤 재시작 예약(진행 중인 웹 작업은 끊김)", "직접 터미널에서 재시작", "지금 바로 재시작", "취소하고 다른 방법"]}
+    page.evaluate("html => { document.getElementById('dock').innerHTML = html; }", pages.dock({"url": PATH, "web": True, "id": "x", "pending": [item]}))
+    check("full screen: a question with 4 long choices keeps its words in one readable line, the choices wrap below", page.evaluate("(t => t.getBoundingClientRect().width >= 200 && t.getBoundingClientRect().height < 40)(document.querySelector('.dock .q .t'))"))
+    page.close()
+    page = browser.new_page(viewport={"width": 412, "height": 800})
+    page.goto(origin + "/work-page")
+    page.wait_for_selector("#working .agents")
+    item = {"key": "3:0", "kind": pages.QUESTION, "speaker": "개발자", "question": "웹 서버 재시작을 어떻게 할까요? 진행 중인 작업이 끊길 수 있음",
+            "options": ["1분 뒤 재시작 예약(진행 중인 웹 작업은 끊김)", "직접 터미널에서 재시작", "지금 바로 재시작", "취소하고 다른 방법"]}
+    page.evaluate("html => { document.getElementById('dock').innerHTML = html; }", pages.dock({"url": PATH, "web": True, "id": "x", "pending": [item, {**item, "key": "4:0"}]}))
+    check("phone, a question waiting: the question box is at most 14% of the screen and scrolls inside", page.evaluate("(d => d.getBoundingClientRect().height <= 800 * 0.15 && d.scrollHeight >= d.clientHeight)(document.querySelector('.dock'))"))
+    check("phone, a question waiting: the cards shrink to name and time", page.evaluate("[...document.querySelectorAll('#working .agent')].every(c => c.getBoundingClientRect().height < 50)"))
+    check("phone, a question waiting: the talk keeps more than half of the screen", page.evaluate("document.querySelector('#thread').getBoundingClientRect().height") > 400)
+    page.close()
+
+
+def clock_skew(browser, origin):
+    """A browser whose own clock is 5 minutes fast still shows the time the agent worked: it counts against the server's clock."""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.add_init_script("{ const real = Date.now.bind(Date); Date.now = () => real() + 300000; }")
+    Handler.work_lines, Handler.work_v = 5, ""
+    page.goto(origin + "/work-page")
+    page.wait_for_selector("#working .agent .el")
+    Handler.work_v = "skew-1"
+    page.wait_for_function("document.querySelector('#working .agent .el')?.textContent.match(/^1:[23]\\d$/)", timeout=10000)
+    shown = page.evaluate("document.querySelector('#working .agent .el').textContent")
+    check("a browser clock 5 minutes fast: the time worked still reads from the server's clock", re.fullmatch(r"1:[23]\d", shown) is not None)
+    Handler.work_v = ""
+    page.close()
 
 
 def settings(browser, origin):
@@ -902,9 +953,9 @@ def drawer(page, at, w, h):
     check(f"no search box on a phone {at}", not page.is_visible(".side .search input"))
     dot = lambda: page.evaluate("getComputedStyle(document.querySelector('.head .menu-btn'), '::after').content") not in ("none", "normal")
     check(f"with nothing waiting, the menu button carries no dot {at}", not dot())
-    page.evaluate("document.querySelector('.side > a[href=\"/\"]').insertAdjacentHTML('beforeend', '<span class=badge>2</span>')")  # a question came in
+    page.evaluate("document.querySelector('.side a[href=\"/\"]').insertAdjacentHTML('beforeend', '<span class=badge>2</span>')")  # a question came in
     check(f"with something waiting, the menu button carries a dot, the drawer shut {at}", dot())
-    page.evaluate("document.querySelector('.side > a[href=\"/\"] .badge').remove()")
+    page.evaluate("document.querySelector('.side a[href=\"/\"] .badge').remove()")
     check(f"the drawer starts shut: the talk is not covered and takes the touches {at}", not page.is_visible(".side") and not side_in(30, h // 2))
     page.click(".head .menu-btn")
     page.wait_for_timeout(300)  # the slide
@@ -1215,33 +1266,37 @@ def side_pinned(browser, origin):
     row = lambda i, archived=False: {"id": f"p{i}", "channel": "general", "url": f"/side-p{i}", "title": f"세션 {i}", "status": "완료", "pending": [], "starred": False, "archived": archived, "unread": False}
     threads = [row(i) for i in range(40)] + [row(90, True)]
     saved = pages.USAGE
-    pages.USAGE = "Claude Code: 주간 사용량: 10% / Gemini: 주간 사용량: 45% · 초기화 12/11 14:03 KST / 5시간 사용량: 75% · 초기화 12/04 02:27 KST"
+    pages.USAGE = "Claude Code: 주간 사용량: 전체 모델 10% · Fable 20% / Gemini: 주간 사용량: 45% · 초기화 12/11 14:03 KST / 5시간 사용량: 75% · 초기화 12/04 02:27 KST"
     Handler.side = pages.side(threads, [f"t{n}" for n in range(12)] + ["general"], "general", "p0")
     Handler.lines, Handler.version = ["메시지"], ""
     page = browser.new_page(viewport={"width": 1200, "height": 700})
     page.goto(origin + "/side")
-    page.evaluate("document.querySelector('.side').scrollTop = 0")
+    page.evaluate("document.querySelector('.sidescroll').scrollTop = 0")
     box = lambda sel: page.evaluate(f"(() => {{ const r = document.querySelector({sel!r}).getBoundingClientRect(); return {{x: r.x, y: r.y, w: r.width, h: r.height, b: r.bottom}}; }})()")
     side = box(".side")
-    scrolls = page.evaluate("(() => { const s = document.querySelector('.side'); return s.scrollHeight > s.clientHeight + 200; })()")
+    scrolls = page.evaluate("(() => { const s = document.querySelector('.sidescroll'); return s.scrollHeight > s.clientHeight + 200; })()")
     check("many sessions make the sidebar scroll", scrolls)
+    list_box, dock_box = box(".sidescroll"), box(".sidedock")
+    check("only the session list scrolls: its scroll area ends above the usage and settings", list_box["b"] <= dock_box["y"] + 1 and page.evaluate("getComputedStyle(document.querySelector('.side')).overflowY") == "hidden")
     for top in (0, 400, 100000):
-        page.evaluate(f"document.querySelector('.side').scrollTop = {top}")
+        page.evaluate(f"document.querySelector('.sidescroll').scrollTop = {top}")
         gear, usage = box(".settings > summary"), box(".side .usage")
-        check(f"scrolled to {top}: settings stay in the bottom left corner of the sidebar", gear["x"] < side["x"] + 40 and abs(usage["b"] - side["b"]) < 2 and gear["b"] <= usage["y"] + 1 and gear["y"] > side["y"] + side["h"] - 120)
+        check(f"scrolled to {top}: settings stay in the bottom left corner of the sidebar", gear["x"] < side["x"] + 40 and gear["y"] >= usage["y"] and abs(gear["b"] - side["b"]) < 20)  # the button is the last line of the usage block, at the bottom left
     page.click(".settings > summary")
     pop = box(".settings .pop")
     check("the opened settings stay inside the sidebar, above the button", pop["b"] <= box(".settings > summary")["y"] and pop["y"] >= side["y"])
     page.keyboard.press("Escape")
-    page.evaluate("document.querySelector('.side').scrollTop = 0")
+    page.evaluate("document.querySelector('.sidescroll').scrollTop = 0")
     color = lambda sel: page.evaluate(f"getComputedStyle(document.querySelector({sel!r})).color")
     session, done = color('.side a[href="/side-p1"]'), color(".side .tg .subs a.sub.bulk")
     check("'archived' is not the colour of a session", done != session)
     check("'show all' is not the colour of a session", color(".side .showall") != session)
     check("'show all' and 'archived' share one colour", color(".side .showall") == done)
-    page.evaluate("document.querySelector('.side').scrollTop = 100000")
-    gemini = page.inner_text(".side .usage")
-    check("the Gemini line shows weekly and 5-hour usage", "Gemini: 주간 사용량: 45%" in gemini and "5시간 사용량: 75%" in gemini)
+    page.evaluate("document.querySelector('.sidescroll').scrollTop = 100000")
+    bars = page.evaluate("[...document.querySelectorAll('.side .usage .ub')].map(b => [b.querySelector('.un').textContent, b.querySelector('b').textContent, b.querySelector('i').style.getPropertyValue('--used')])")
+    check("the usage is one bar per window, Gemini's weekly 45% and 5-hour 75% filled to their share, named Gemini", bars == [["Claude 주간 사용량 (전체)", "10%", "10%"], ["Claude 주간 사용량 (Fable)", "20%", "20%"], ["Gemini 주간 사용량", "45%", "45%"], ["Gemini 5시간 사용량", "75%", "75%"]])
+    sizes = page.evaluate("['.side .showall', '.side a.sub.bulk'].map(s => { const e = document.querySelector(s); const c = getComputedStyle(e); return [c.fontSize, c.color]; })")
+    check("'show all' and 'archived' share one font size, and neither is the bright blue", sizes[0][0] == sizes[1][0] and sizes[0][1] == sizes[1][1] and sizes[0][1] != "rgb(138, 180, 248)")
     shot = os.environ.get("SIDE_SHOT")
     if shot:
         page.screenshot(path=shot, clip={"x": 0, "y": 0, "width": 340, "height": 700})
@@ -1305,6 +1360,8 @@ def main():
         app_badge(browser, origin)
         settings(browser, origin)
         working_box(browser, origin)
+        chat_width(browser, origin)
+        clock_skew(browser, origin)
         lead_live(browser, origin)
         stop_button(browser, origin)
         dictation(browser, origin)

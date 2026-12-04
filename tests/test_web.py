@@ -2595,7 +2595,7 @@ async def usage_corner():
     await until(idle)
     shown = [(await get(p))[1] for p in ("/", "/?topic=general", "/skills", url)]
     side = json.loads((await get(url + "/live"))[1])["side"]
-    check("every page and the live sidebar carry the usage at the bottom of the sidebar", all('<div class="usage">usage</div></div>' in s for s in [*shown, side]))
+    check("every page and the live sidebar carry the usage at the bottom of the sidebar", all('<div class="usage">usage</div><details class="settings' in s for s in [*shown, side]))
     agy_5h = dt.datetime.fromisoformat("2099-12-04T10:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
     agy_week = dt.datetime.fromisoformat("2099-12-11T05:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
     agy_py = ROOT / "fake_agy.py"
@@ -2614,13 +2614,21 @@ async def usage_corner():
         store.AGY = str(agy_bin)
         await web.refresh_usage()
         want_both = f"Claude Code: usage / Gemini: 주간 사용량: 14% · 초기화 {agy_week} / 5시간 사용량: 25% · 초기화 {agy_5h}"
-        check("refresh_usage shows both Claude Code and Gemini when agy is available", web.pages.USAGE == want_both and f'<div class="usage">{want_both}</div></div>' in (await get("/"))[1])
+        check("refresh_usage shows both Claude Code and Gemini when agy is available", web.pages.USAGE == want_both and f'<div class="usage">{want_both}</div><details class="settings' in (await get("/"))[1])
+        gemini = want_both.split("Gemini: ", 1)[1]
+        check("usage_rows reads a bar per Gemini window with its reset time", web.pages.usage_rows("Claude Code: 세션 사용량: 12% / Gemini: " + gemini) == [("세션 사용량", 12, ""), ("Gemini 주간 사용량", 14, f"초기화 {agy_week}"), ("Gemini 5시간 사용량", 25, f"초기화 {agy_5h}")])
     finally:
         store.AGY = None
+    claude_line = "세션 사용량: 12% / 주간 사용량: 전체 모델 72% · Sonnet 95% · 초기화 12/08 10:00 KST"
+    check("usage_rows turns the Claude line into rows", web.pages.usage_rows(claude_line) == [("세션 사용량", 12, ""), ("Claude 주간 사용량 (전체)", 72, "초기화 12/08 10:00 KST"), ("Claude 주간 사용량 (Sonnet)", 95, "초기화 12/08 10:00 KST")])
+    web.pages.USAGE = claude_line
+    bars = (await get("/"))[1]
+    check("each row is a bar with its percent; 70% turns orange and 90% red", '<div class="ub"><span class="un">세션 사용량</span><b>12%</b><i style="--used:12%"></i></div>' in bars and 'class="ub warn"' in bars and 'class="ub hot"' in bars)
+    check("text that is not rows stays as text", all(web.pages.usage_rows(x) == [] for x in ("usage", "<b>50%</b>", "Claude Code: 사용량을 가져오지 못함: x", "")))
     web.pages.USAGE = "<b>50%</b>"
     check("the usage text is escaped", "&lt;b&gt;50%&lt;/b&gt;" in (await get("/"))[1])
     check("the costly call has its own slow clock, not the 2-second page refresh", web.USAGE_EVERY >= 60)
-    check("the corner stays in view and does not cover the input box", ".side .sidedock {" in web.pages.CSS and "position:sticky" in web.pages.CSS.split(".side .sidedock {")[1].split("}")[0])
+    check("only the session list scrolls: the corner (usage, settings) is outside the scroll area", "overflow-y:auto" in web.pages.CSS.split(".side .sidescroll {")[1].split("}")[0] and "overflow:hidden" in web.pages.CSS.split(".side {")[1].split("}")[0] and re.search(r'</div><div class="sidedock">.*</details></div></div>$', (await get("/"))[1].split('<div class="main">')[0].split('<div class="side"')[1], re.S) is not None)
     home = (await get("/"))[1]
     menu = re.search(r'<details class="settings[^"]*"><summary[^>]*>설정</summary>(.*?)</details>', home)
     inside = menu.group(1) if menu else ""
@@ -2968,6 +2976,20 @@ async def approval_tokens():
     check("L2: a request line over 64KB still gets an answer", (await ask(big))["behavior"] == "deny")
 
 
+def work_clock():
+    """Every agent at work shows the time since its turn began, whatever tool it is in: one fixed start, not a clock that tool changes reset."""
+    thread = lambda tool: {"url": "/x", "web": True, "id": "x", "running": {"연구원": [{"type": "tool", "name": tool, "input": "", "result": ""}]}}
+    view = lambda tool: {"live": {"연구원": "글"}, "status": {"연구원": f"{tool} 사용 중..."}, "since": {"연구원": 1_700_000_083.9}, "files": []}
+    first, second = (html_pages.working(thread(tool), view(tool)) for tool in ("Bash", "Read"))
+    check("an agent at work carries the start of its turn (whole seconds), the same after the tool changed", first.count('data-start="1700000083"') == 1 and second.count('data-start="1700000083"') == 1)
+    check("without a known start no clock is drawn", "data-start" not in html_pages.working(thread("Bash"), {**view("Bash"), "since": {}}))
+    check("the lead's live message in the talk carries the clock too", 'data-start="1700000083"' in html_pages.live_message(thread("Bash"), view("Bash"), "연구원", "글"))
+    check("the card's status line shows the tool status once", first.count("Bash 사용 중") == 1)
+    engine.SINCE[("t-clock", "연구원")] = 1_700_000_000.0
+    check("the session view hands the starts on", engine.view("t-clock")["since"] == {"연구원": 1_700_000_000.0})
+    engine.SINCE.pop(("t-clock", "연구원"))
+
+
 def tail_lines():
     """An agent writing, before any summary: only the last summary.SHOW_LINES lines of its text show; the whole text folds under them."""
     saved = store.SUMMARY_AGENTS
@@ -2999,6 +3021,7 @@ async def main():
     markdown()
     control_lines()
     tail_lines()
+    work_clock()
     for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")

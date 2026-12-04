@@ -32,6 +32,45 @@ GRIP = lambda: f'<div class="grip" title="{tr("끌어서 폭 조절, 더블클�
 LABELS = {}  # topic (log folder) -> shown name; web.py sets it before a page is drawn
 SLACK_IMPORT = False  # web.py sets it: the import page is offered only where a Slack bot's state exists
 USAGE = ""  # the plan usage, as /usage words it; web.py refreshes it on its own clock
+USAGE_ROW = re.compile(r"^(.*?)\s*(\d{1,3})%$")
+
+
+def usage_rows(text):
+    """[(label, percent, reset)] from the usage line (engine.cmd_usage); [] when any part is not in that shape."""
+    rows, provider = [], ""
+    for segment in text.split(" / "):
+        for name in ("Claude Code", "Gemini"):
+            if segment.startswith(name + ": "):
+                provider, segment = ("" if name == "Claude Code" else name + " "), segment[len(name) + 2:]
+        group, colon, body = segment.partition(": ")
+        if not colon:
+            return []
+        reset, found = "", []
+        for item in body.split(" · "):
+            match = USAGE_ROW.match(item)
+            if match:
+                model = {tr("전체 모델"): tr("전체")}.get(match[1], match[1])  # a weekly row of Claude: "Claude 주간 사용량 (전체)"
+                name = f"Claude {group} ({model})" if match[1] and not provider else f"{provider}{group} {match[1]}".strip()
+                found.append((name, min(int(match[2]), 100)))
+            elif item.startswith(tr("초기화") + " "):
+                reset = item
+            else:
+                return []
+        rows += [(label, percent, reset) for label, percent in found]
+    return rows
+
+
+def usage_html(text):
+    """The usage corner: one bar per row, filled to the used share; the text as it is when it cannot be read as rows."""
+    rows = usage_rows(text) if text else []
+    if not rows:
+        return f'<div class="usage">{esc(text or tr("사용량 확인 중"))}</div>'
+    bars = "".join(
+        f'<div class="ub{" hot" if percent >= 90 else " warn" if percent >= 70 else ""}"><span class="un">{esc(label)}</span><b>{percent}%</b>'
+        f'<i style="--used:{percent}%"></i>' + (f'<small>{esc(reset)}</small>' if reset else "") + "</div>"
+        for label, percent, reset in rows
+    )
+    return f'<div class="usage bars">{bars}</div>'
 
 
 def label(topic):
@@ -148,16 +187,18 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
     rows.append(
         f'<details class="add"><summary>{tr("＋ 새 주제")}</summary><form method="post" action="/topic">'
         f'<input name="name" required maxlength="40" placeholder="{tr("글자, 숫자, -, _")}"><button class="btn">{tr("만들기")}</button></form></details>'
-        f'<div class="sidedock"><details class="settings foot"><summary class="it">{tr("설정")}</summary><div class="pop">'
+    )
+    dock = (
+        f'<div class="sidedock">' + usage_html(USAGE)
+        + f'<details class="settings foot"><summary class="it">{tr("설정")}</summary><div class="pop">'
         f'<a class="it foot2" href="/settings"><span class="nm">{esc(tr("설정"))}</span></a><a class="it foot2" href="/roles"><span class="nm">{esc(tr("역할"))}</span></a>'
         f'<a class="it foot2" href="/skills"><span class="nm">{tr("스킬")}</span></a>' + (f'<a class="it foot2" href="/import"><span class="nm">{tr("Slack에서 가져오기")}</span></a>' if SLACK_IMPORT else "")
         + f'<button class="it foot2" id="push" type="button" hidden>{tr("알림 켜기")}</button>'
         f'<label class="it foot2">{tr("색 테마")}<select id="theme">{themes}</select></label>'
         + ('<form method="post" action="/logout"><button class="it foot2">' + esc(tr("로그아웃")) + '</button></form>' if auth.required() else "")
-        + '</div></details>'
-        f'<div class="usage">{esc(USAGE or tr("사용량 확인 중"))}</div></div>'
+        + '</div></details></div>'
     )
-    return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}" data-badge="{app_badge(threads)}">{"".join(rows)}</div>'
+    return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}" data-badge="{app_badge(threads)}"><div class="sidescroll">{"".join(rows)}</div>{dock}</div>'
 
 
 def session_item(thread, current=None):
@@ -236,13 +277,19 @@ def tail_body(text):
     return f'<div class="body sum tail"><div>{esc(chr(10).join(lines))}</div></div>'
 
 
+def clock(view, name):
+    """The time an agent has worked on its turn: app.js writes m:ss into it each second from the start (data-start, whole seconds,
+    so the page does not change on its own every second). Nothing when the start is not known."""
+    start = view.get("since", {}).get(name)
+    return f'<span class="el" data-start="{int(start)}"></span>' if start else ""
+
+
 def agent_at_work(thread, view, name, text):
     """One agent at work, above the input box: who, its last tool and its status line; then the last lines of its text
     or its summary (summary.SHOW_LINES at most); the whole text and the steps folded under them."""
     tools = [s for s in thread["running"].get(name, []) if s.get("type") == "tool"]
     status = view.get("status", {}).get(name)
-    shown = f' <span class="status">{esc(status)}</span>' if status else ""
-    head = f'<div class="who"><span class="pulse"></span><b>{esc(name)}</b> {tr("작업 중")}{" · " + esc(tools[-1]["name"]) if tools else ""}{shown}</div>'
+    head = f'<div class="who"><span class="pulse"></span><b>{esc(name)}</b> {tr("작업 중")}{clock(view, name)}<div class="st">{esc(status or (tools[-1]["name"] if tools else ""))}</div></div>'
     steps = steps_html(thread["running"].get(name, [])[-5:])
     made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])  # written so far in this turn
     body, fold = f'{steps}{live_body(text)}', ""
@@ -549,7 +596,7 @@ def live_body(text):
 def live_message(thread, view, name, text):
     """The lead's reply while it is being written, in the talk: same shape as a message, status in place of the time."""
     status = view.get("status", {}).get(name) or ""
-    mark = f'<span class="tm"><span class="pulse"></span>{esc(status)}</span>'
+    mark = f'<span class="tm"><span class="pulse"></span>{esc(status)}{clock(view, name)}</span>'
     made = file_chips(thread, [f for f in view.get("files", ()) if f["entry"] is None and f["agent"] == name])
     return f'<div class="msg live" data-agent="{esc(name)}">{avatar(name)}<div><div class="l1"><span class="nm">{esc(shown(name))}</span>{mark}</div>{live_body(text)}{made}</div></div>'
 

@@ -223,6 +223,7 @@ EN = {
     "\"{question}\" 질문의 답: {answer}": "Answer to \"{question}\": {answer}",
     "화면이 낡았음. 새로 고친 뒤 다시 수정할 것.": "The page is out of date. Reload it and edit again.",
     "전체 모델": "all models",
+    "전체": "all",
     "초기화": "resets",
     "사용량": "usage",
     "사용량을 가져오지 못함: {why}": "Could not read the usage: {why}",

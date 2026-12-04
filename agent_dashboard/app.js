@@ -49,7 +49,7 @@
     closeMenu();
     const theirs = doc.querySelector("script[data-v]")?.dataset.v;
     if (theirs && MINE && theirs !== MINE) { location.href = url; return true; }  // the page needs the app.js the server has now: load it whole
-    const side = $(".side")?.scrollTop || 0;
+    const side = $(".sidescroll")?.scrollTop || 0;
     const same = new URL(url, location.href).pathname === location.pathname;  // the same session: a panel opened, a question closed
     const box = $("#thread");
     if (box && box.clientHeight) shelved = { path: location.pathname, top: box.scrollTop };
@@ -67,7 +67,7 @@
       [...old.children].forEach(child => child !== pane && child.remove());
       [...app.children].forEach(child => child !== fresh && pane.before(child));
     } else $(".app").replaceWith(app);
-    if ($(".side")) $(".side").scrollTop = side;
+    if ($(".sidescroll")) $(".sidescroll").scrollTop = side;
     if (push) history.pushState({}, "", url);
     init(talk);
     if (flow !== null && $("#flow")) $("#flow").scrollTop = flow;
@@ -151,6 +151,7 @@
     const btw = document.getElementById("btwbody");  // the /btw panel: the answer fills it in place
     if (typeof data.btw === "string" && !btw !== !data.btw && !$(".pane:not(.btw)")) { go(location.href, false); return; }  // opened or shut elsewhere: draw the page again
     if (btw && typeof data.btw === "string" && btw.innerHTML !== data.btw) { btw.innerHTML = data.btw; btw.scrollTop = btw.scrollHeight; countBtw(); }
+    tickClock();
     if (bottom) box.scrollTop = box.scrollHeight;
     if (data.title) document.title = data.title;
     const heading = $(".head h1");
@@ -160,9 +161,9 @@
     const side = $(".side");
     const fresh = data.side && new DOMParser().parseFromString(data.side, "text/html").querySelector(".side");
     if (side && fresh && !side.contains(document.activeElement) && !$("details.add[open], details.settings[open]") && asServed(side).outerHTML !== fresh.outerHTML) {
-      const scroll = side.scrollTop;
+      const scroll = side.querySelector(".sidescroll")?.scrollTop || 0;
       side.replaceWith(fresh);
-      fresh.scrollTop = scroll;
+      fresh.querySelector(".sidescroll").scrollTop = scroll;
       showFolds();
       showPush();
       showTheme();
@@ -170,17 +171,28 @@
     }
   }
 
-  // The agents at work above the input box: their folds stay as opened (the raw fold by its key, a step by its line), and their own
-  // scroll follows the text while it is at the bottom.
+  // The agents at work above the input box, as cards side by side: their folds stay as opened (the raw fold by its key, a step by its
+  // line), and the row keeps its sideways scroll.
   function showWork(node, html) {
-    const box = node.querySelector(".agents"), follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 30, top = box?.scrollTop;
+    const left = node.querySelector(".agents")?.scrollLeft || 0;
     const keyOf = d => (d.closest("[data-agent]")?.dataset.agent || "") + "\n" + (d.dataset.k || d.querySelector("summary")?.textContent || "");
     const open = new Set([...node.querySelectorAll("details[open]")].map(keyOf));
     node.innerHTML = html;
     node.querySelectorAll("details").forEach(d => { if (open.has(keyOf(d))) d.open = true; });
     const now = node.querySelector(".agents");
-    if (now) now.scrollTop = follow ? now.scrollHeight : top;
+    if (now) now.scrollLeft = left;
   }
+
+  // The time an agent has worked (.el, from data-start): written as m:ss, or h:mm:ss, each second and at once after the page swapped a part in.
+  let skew = 0;  // the server's clock minus this browser's, from its last answer: a phone with a wrong clock still counts right
+  function tickClock() {
+    document.querySelectorAll(".el[data-start]").forEach(el => {
+      const sec = Math.max(0, Math.floor((Date.now() + skew) / 1000 - el.dataset.start)), s = String(sec % 60).padStart(2, "0");
+      const text = sec >= 3600 ? `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, "0")}:${s}` : `${Math.floor(sec / 60)}:${s}`;
+      if (el.textContent !== text) el.textContent = text;
+    });
+  }
+  setInterval(tickClock, 1000);
 
   // Ask the server for the session; it answers as soon as something differs from the version we hold.
   async function live(box, signal) {
@@ -193,6 +205,7 @@
         if (!res.ok) throw new Error(res.status);
         const data = await res.json();
         if (signal.aborted) return;
+        if (typeof data.now === "number") skew = data.now * 1000 - Date.now();
         if (data.v !== version) apply(box, data);
         version = data.v;
       } catch {
@@ -832,8 +845,7 @@
     hearing = null;
     const box = $("#thread");
     if (box) { box.scrollTop = talk === null ? box.scrollHeight : talk; live(box, watch.signal); } else refresh(watch.signal);
-    const work = $("#working .agents");
-    if (work) work.scrollTop = work.scrollHeight;  // a page opened while agents work: their latest text in view
+    tickClock();
     document.querySelectorAll("form.composer").forEach(composer);
     showFolds();
     showPush();

@@ -408,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         data = {"v": version, "items": [[key, h, None if h in hashes else part] for key, h, part in items], **extra}
         if looked:
             self.seen(found, close=back)
+        data["now"] = time.time()  # the server's clock, outside the version: the page counts elapsed time against it, not against its own clock
         data["side"] = pages.side(self.threads(), engine.topics(), found["channel"], found["id"])
         if not have:  # the first look: the whole talk, for a browser that holds nothing yet
             data["html"] = "".join(part for _, _, part in items)

@@ -81,6 +81,7 @@ NOTES: dict[str, list] = {}  # thread -> (time, text, entries before it) of the 
 BTW: dict[str, list] = {}  # thread -> its open side questions (/btw), shown in a panel of their own: {"time", "agent", "question", "answer"}, answer None while it is made. Memory only, never transcript
 NOTES_KEPT = 5
 REPLYING: set[tuple] = set()  # (thread, agent) whose running turn is writing a message with no tool call so far: its answer, shown as written
+SINCE: dict[tuple, float] = {}  # (thread, agent) -> wall-clock second its running turn began: the pages count the elapsed time from it
 STARTED: dict[tuple, str] = {}  # (thread, agent) -> session id its running turn announced
 HALTED: dict[str, dict] = {}  # thread -> {agent: text it had written} for the turns an interruption is stopping
 PROCS: dict[tuple, object] = {}  # (thread, agent) -> the claude process of its running turn
@@ -283,6 +284,7 @@ async def live_turn(client, channel, thread, name, *args, **kwargs):
     """
     await gone(thread, name)
     LIVE.setdefault(thread, {})[name] = ""
+    SINCE[(thread, name)] = time.time()
     TURN.set((channel, thread, name))
     watching = asyncio.create_task(summary.watch(thread, name, lambda: LIVE.get(thread, {}).get(name, ""))) if store.base(name) in store.SUMMARY_AGENTS else None
     try:
@@ -293,6 +295,7 @@ async def live_turn(client, channel, thread, name, *args, **kwargs):
             summary.clear(thread, name)
         LIVE[thread].pop(name, None)
         STATUS.pop((thread, name), None)
+        SINCE.pop((thread, name), None)
         REPLYING.discard((thread, name))
         PROCS.pop((thread, name), None)
         began = STARTED.pop((thread, name), None)
@@ -802,7 +805,7 @@ def view(thread):
     cards = [(ts, dict(card)) for ts, card in list(CARDS.items()) if card["thread"] == thread]
     sessions = [key.split("|", 1)[1] for key in list(STATE["sessions"]) if key.startswith(f"{thread}|")]
     return {
-        "live": dict(LIVE.get(thread, {})), "status": {agent: line for (t, agent), line in list(STATUS.items()) if t == thread}, "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "replying": [agent for (t, agent) in list(REPLYING) if t == thread], "cards": cards,
+        "live": dict(LIVE.get(thread, {})), "status": {agent: line for (t, agent), line in list(STATUS.items()) if t == thread}, "since": {agent: at for (t, agent), at in list(SINCE.items()) if t == thread}, "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "replying": [agent for (t, agent) in list(REPLYING) if t == thread], "cards": cards,
         "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
     }
 

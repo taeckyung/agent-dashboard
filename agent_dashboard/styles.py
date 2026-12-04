@@ -45,7 +45,14 @@ button { font:inherit; cursor:pointer; }
 .app { padding-left:env(safe-area-inset-left); padding-right:env(safe-area-inset-right); }  /* a phone on its side: clear of the notch (0 elsewhere) */
 
 /* sidebar */
-.side { background:var(--side); color:var(--side-ink); padding:14px 8px; display:flex; flex-direction:column; gap:1px; min-height:0; overflow-y:auto; }
+.side { background:var(--side); color:var(--side-ink); padding:14px 8px; display:flex; flex-direction:column; gap:1px; min-height:0; overflow:hidden; }
+.side .sidescroll { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:1px; margin:0 -8px; padding:0 8px; }  /* only the list scrolls: the usage and settings under it do not, nor does the scrollbar reach them */
+.side .sidescroll::-webkit-scrollbar { width:6px; }
+.side .sidescroll::-webkit-scrollbar-track { background:transparent; }
+.side .sidescroll::-webkit-scrollbar-thumb { background:rgba(255,255,255,.16); border-radius:99px; }
+.side .sidescroll::-webkit-scrollbar-thumb:hover { background:rgba(255,255,255,.32); }
+.side .sidescroll::-webkit-scrollbar-button { display:none; }
+@supports (-moz-appearance:none) { .side .sidescroll { scrollbar-width:thin; scrollbar-color:rgba(255,255,255,.2) transparent; } }  /* Firefox has no pseudo-elements for it; Chrome and Safari take the ones above (they would be ignored beside scrollbar-color) */
 .side .ws { display:flex; justify-content:space-between; align-items:center; padding:2px 10px 12px; color:#fff; font-weight:800; font-size:17px; }
 .side .new { font-size:13px; font-weight:700; color:var(--side); background:#fff; border-radius:6px; padding:4px 10px; }
 .side .search { margin:0 4px 10px; }
@@ -73,10 +80,18 @@ button { font:inherit; cursor:pointer; }
 .side .topic.over-bottom { box-shadow:0 2px 0 #fff; }
 .side .topic.into { background:var(--accent); color:#fff; }
 .side .star { color:#E8B339; font-size:12px; }
-.side .sidedock { position:sticky; bottom:-14px; margin:auto -8px -14px; padding:0 8px; background:var(--side); }  /* settings and usage stay at the bottom left, however long the list */
+.side .sidedock { flex:none; margin:0 -8px -14px; padding:0 8px; background:var(--side); }  /* usage and settings stay at the bottom left, under the list */
 .side .foot { color:#8D9096; font-size:13px; }
 .side .foot2 { color:#8D9096; font-size:13px; }
 .side .usage { margin:6px -8px 0; padding:8px 18px 10px; background:var(--side); color:#8D9096; font-size:12px; line-height:1.4; white-space:pre-line; border-top:1px solid var(--side-hover); }
+.side .usage.bars { display:flex; flex-direction:column; gap:7px; white-space:normal; }
+.side .ub { display:grid; grid-template-columns:1fr auto; gap:3px 8px; align-items:baseline; --bar:color-mix(in srgb,var(--accent),#fff 40%); }  /* the sidebar is dark in every theme: a lightened accent stays visible on it */
+.side .ub .un { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--side-ink); }
+.side .ub b { font-weight:600; font-variant-numeric:tabular-nums; color:var(--side-ink); }
+.side .ub i { grid-column:1/-1; height:4px; border-radius:2px; background:var(--side-hover); background-image:linear-gradient(var(--bar),var(--bar)); background-repeat:no-repeat; background-size:var(--used) 100%; }
+.side .ub small { grid-column:1/-1; font-size:11px; color:#8D9096; }
+.side .ub.warn { --bar:#F59E0B; }
+.side .ub.hot { --bar:#EF4444; }
 .side button.it { background:none; border:0; font:inherit; font-size:13px; color:#8D9096; cursor:pointer; text-align:left; }
 .side button.it[hidden] { display:none; }
 .side .sub[draggable] { cursor:grab; }
@@ -84,12 +99,12 @@ button { font:inherit; cursor:pointer; }
 .side .sec { font-size:13px; color:#8D9096; padding:14px 10px 4px; }
 .side .sub { padding-left:32px; font-size:14px; }
 .side .sub.done { color:#8D9096; }
-.side .sub.bulk { color:#8AB4F8; }  /* 'show all' and 'archived': actions on the list, not sessions in it */
+.side .sub.bulk { color:#7E8188; font-size:13px; }  /* 'show all' and 'archived': actions on the list, not sessions in it: quiet, one size (the button and the link would differ) */
 .side .sub .dotq { width:7px; height:7px; border-radius:50%; background:#fff; flex:none; }
 .side .add summary { font-size:13px; color:#8D9096; padding:8px 10px; cursor:pointer; list-style:none; }
 .side .add summary::-webkit-details-marker { display:none; }
 .side .add form { padding:0 10px 8px; display:grid; gap:6px; }
-.side .settings { position:relative; flex:none; }
+.side .settings { position:relative; flex:none; margin:2px 0 14px; }  /* the last line of the dock, under the usage bars */
 .side .settings > summary { list-style:none; cursor:pointer; }
 .side .settings > summary::-webkit-details-marker { display:none; }
 .side .settings[open] > summary { background:var(--side-hover); color:#fff; }
@@ -188,21 +203,30 @@ label { font-size:13px; color:var(--mid); }
 /* what waits, and the input box under it */
 .working { font-size:13.5px; color:var(--mid); margin:0 22px; padding:4px 0 8px; }
 .working .who { min-width:0; }
-.working .agents { max-height:40vh; overflow-y:auto; overscroll-behavior:contain; }  /* its own scroll: the input box below stays in view */
-.working .agent + .agent { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
-.working .agent .body { margin-top:2px; overflow-wrap:anywhere; }
-.working .agent .status { color:var(--soft); }
+.working .agents { display:flex; gap:10px; overflow-x:auto; overscroll-behavior-x:contain; align-items:flex-start; padding-bottom:2px; }  /* one card per agent, side by side: the row scrolls sideways when they do not fit */
+.working .agent { flex:0 0 280px; width:280px; box-sizing:border-box; border:1px solid var(--line); border-radius:10px; padding:9px 12px; background:var(--bg); height:150px; overflow-y:auto; overscroll-behavior:contain; }
+.working .agent .who { display:flex; align-items:center; flex-wrap:wrap; column-gap:5px; }
+.working .agent .who .el { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--soft); }
+.working .agent .st { flex:1 1 100%; color:var(--soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.working .agent .st { min-height:1.5em; }  /* kept even when empty: every card is as high as the next */
+.working .agent .body { margin-top:2px; overflow-wrap:anywhere; line-height:1.5; height:4.5em; overflow:hidden; }  /* room for exactly 3 lines, filled or not */
+.working .agent .sum, .working .agent .tail > div { white-space:pre; overflow:hidden; text-overflow:ellipsis; }  /* each line one line, cut with an ellipsis */
+.working .agent .tail { display:block; }
 .working .sum { white-space:pre-wrap; }  /* a summary is lines of "- ": kept as lines, as in the talk */
 .working .tail { display:flex; flex-direction:column-reverse; line-height:1.5; max-height:4.5em; overflow:hidden; }  /* the end of the text: at most 3 screen lines, whatever wraps */
 .working .wait { color:var(--soft); }
+.msg .tm .el, .msg .tm .el:not(:empty)::before { font-variant-numeric:tabular-nums; }
+.msg .tm .el:not(:empty)::before { content:" · "; }
 .pulse { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:8px; animation:pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity:.25; } }
 .dock { margin:0 20px; border:1px solid var(--accent); border-radius:12px 12px 0 0; border-bottom:0; background:var(--accent-bg); max-height:40vh; overflow-y:auto; }
 .dock .dh { font-size:12.5px; font-weight:700; color:var(--accent); padding:7px 14px 2px; }
-.q { display:flex; align-items:center; gap:6px; padding:5px 8px 5px 14px; }
+.q { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:5px 8px 5px 14px; }
 .q + .q { border-top:1px solid #D5E0F2; }
 .q .who { font-size:12.5px; color:var(--soft); width:52px; flex:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.q .t { font-weight:700; margin-right:auto; overflow-wrap:anywhere; }
+.q .t { font-weight:700; margin-right:auto; overflow-wrap:anywhere; flex:1 1 14em; min-width:min(14em,100%); }  /* never squeezed to a column of single letters by long choices: they wrap below instead */
+.q .acts { flex-wrap:wrap; }
+.q .opt { white-space:normal; text-align:left; }
 .q .acts { display:flex; gap:6px; }
 .q.stalled .t { font-weight:400; color:var(--mid); }  /* a session that stopped: told, not asked */
 .inbox .q.stalled .k { color:var(--soft); }
@@ -349,6 +373,13 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
 .inbox .q .k { font-size:12.5px; font-weight:700; color:var(--accent); min-width:34px; flex:none; }
 .older > summary { color:var(--soft); font-size:13px; padding:14px 20px; cursor:pointer; }
 
+@media (min-width:901px) {
+  /* the talk, the agents at work, the questions and the input box share one column that stops at about half of a full-screen window */
+  .main { --chat-w:820px; }
+  .msgs > * { margin-left:max(0px, calc((100% - var(--chat-w)) / 2)); margin-right:max(0px, calc((100% - var(--chat-w)) / 2)); }
+  #working > .working, #dock > .dock, .main > .composer, .main > .hint.readonly { margin-left:max(20px, calc((100% - var(--chat-w)) / 2)); margin-right:max(20px, calc((100% - var(--chat-w)) / 2)); }
+}
+
 @media (max-width:900px) {
   /* the phone, after the Claude Code app: one column fills the screen, the sidebar is a drawer from the left (app.js toggles body.drawer).
      --app-h is the height the keyboard leaves (app.js), env(safe-area-inset-*) the notch and the home indicator. */
@@ -372,7 +403,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .side .add summary { padding:12px 10px; }
   select { min-height:44px; }
   .head .menu-btn { display:flex; align-items:center; justify-content:flex-start; width:40px; height:44px; padding:0; border:0; background:none; color:var(--mid); float:left; position:relative; }
-  body:has(.side > a[href="/"] .badge) .head .menu-btn::after { content:""; position:absolute; top:9px; left:17px; width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--bg); }  /* something waits in the inbox: the sidebar's own badge, so it follows its updates */
+  body:has(.side a[href="/"] .badge) .head .menu-btn::after { content:""; position:absolute; top:9px; left:17px; width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--bg); }  /* something waits in the inbox: the sidebar's own badge, so it follows its updates */
   .head { padding:calc(10px + env(safe-area-inset-top)) 14px 0; }
   .pane .ph { padding-top:calc(14px + env(safe-area-inset-top)); }
   .starbtn { min-width:44px; min-height:44px; }
@@ -384,7 +415,9 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .composer { margin-bottom:calc(10px + env(safe-area-inset-bottom)); }
   .composer textarea, input:not([type]), input[type=text], select, .side .settings select { font-size:16px; }  /* under 16px iOS zooms in on focus */
   .working { margin:0 12px; }
-  .working .agents { max-height:32vh; }
+  #working:has(~ #dock .dock) .working { display:none; }  /* a question waits: the cards give way to it (the clock is counted from the start, so it is right when they return) */
+  .dock { max-height:calc(var(--app-h, 100dvh) * .14); }  /* the questions scroll in their own box: the talk keeps over half the screen */
+  .composer textarea { max-height:calc(var(--app-h, 100dvh) * .2); }
   .q { flex-wrap:wrap; }
   .q .t { flex:1 1 0; min-width:0; order:-2; margin:0; }
   .q .acts:last-child, .q > .x { order:-1; flex:none; }
