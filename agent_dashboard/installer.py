@@ -171,9 +171,11 @@ def uninstall(root=None):
     if record["mode"] == "system":
         system_service.uninstall(platform, root)
     else:
-        from . import service
+        from . import agy_hook, service
 
         service.uninstall(platform, start=root is None)
+        if agy_hook.remove_hook():  # a system install's hook is in its account's home: its command answers "ask" once the program is gone
+            print(f"removed the dashboard's hook from {agy_hook.HOOKS_FILE}")
     path = link_path(record["mode"], root)
     if path.is_symlink() or path.exists():
         path.unlink()

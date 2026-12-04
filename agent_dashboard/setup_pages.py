@@ -82,7 +82,7 @@ def render_roles(editing=None, errors=(), fields=None, side=""):
     have = ((fields or {}).get("tools") or []) if fields is not None else (cfg.get("tools") or "Read,Glob,Grep").split(",")
     tools = "".join(f'<label class="line"><input type="checkbox" name="tools" value="{tool}"{" checked" if tool in have else ""}> {tool}</label>' for tool in store.TOOLS)
     model = one("model", cfg.get("model") or "") if fields is not None else cfg.get("model") or ""
-    models = "".join(f'<option value="{esc(m)}"{" selected" if m == model else ""}>{esc(m or t("기본 모델"))}</option>' for m in dict.fromkeys(["", *store.MODELS, model]))
+    models = "".join(f'<option value="{esc(m)}"{" selected" if m == model else ""}>{esc(m or t("기본 모델"))}</option>' for m in dict.fromkeys(["", *store.models(), model]))
     text = one("prompt") if fields is not None else (store.role_path(editing).read_text(encoding="utf-8") if editing and store.role_path(editing).exists() else "")
     final = (one("final") if fields is not None else cfg.get("final")) and " checked" or ""
     cancel = f'<a class="btn" href="/roles">{esc(t("취소"))}</a>' if editing else ""

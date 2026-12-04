@@ -37,7 +37,7 @@ from .slack import slack_import
 from . import web_manage as manage
 from . import web_engine as engine
 from . import store
-from .store import AGENTS, CFG, PKG, EFFORTS, LOG_DIR, MODELS, STATE
+from .store import AGENTS, CFG, PKG, EFFORTS, LOG_DIR, STATE
 
 PORT = int(CFG.get("board_port", 8787))
 MAX_BODY = 64 * 1024 * 1024  # bytes of one posted form, attachments included
@@ -343,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
             shown = view["files"][int(one("f"))] if one("f").isdigit() and int(one("f")) < len(view["files"]) else None
             text = artifacts.preview_text(shown["path"]) if shown and shown["kind"] in (artifacts.MARKDOWN, artifacts.TEXT) else None
             shown = {**shown, "pages": artifacts.pdf_pages(shown["path"])} if shown and shown["kind"] == artifacts.PDF else shown
-            page = pages.render_session(found, self.threads(), engine.topics(), view, one("tab", "talk"), MODELS, EFFORTS, one("answer") or None, opened, shown, text)
+            page = pages.render_session(found, self.threads(), engine.topics(), view, one("tab", "talk"), store.models(), EFFORTS, one("answer") or None, opened, shown, text)
             self.digest(found)
             return self.send(200, page)
         if action == "/raw":  # a message's original as written, for the menu's copy (app.js)

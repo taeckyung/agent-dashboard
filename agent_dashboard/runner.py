@@ -13,10 +13,11 @@ STREAM_LIMIT = 32 * 1024 * 1024  # bytes of one stream-json line
 GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
 
 
-async def start(cmd, cwd):
-    """Start a streaming claude turn: output and errors on one pipe, read with read_stream()."""
+async def start(cmd, cwd, env=None):
+    """Start a streaming claude turn: output and errors on one pipe, read with read_stream(). env: added to the environment."""
     pipe = asyncio.subprocess.PIPE
-    return await asyncio.create_subprocess_exec(*cmd, cwd=cwd, stdin=pipe, stdout=pipe, stderr=asyncio.subprocess.STDOUT, limit=STREAM_LIMIT, **GROUP)
+    full = {**os.environ, **env} if env else None
+    return await asyncio.create_subprocess_exec(*cmd, cwd=cwd, env=full, stdin=pipe, stdout=pipe, stderr=asyncio.subprocess.STDOUT, limit=STREAM_LIMIT, **GROUP)
 
 
 async def call(cmd, cwd, data, timeout, errors=False):

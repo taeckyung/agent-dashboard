@@ -34,7 +34,7 @@ TOPIC_RE = re.compile(r"[\w-]{1,40}")  # a topic is a folder of logs
 ARCHIVE = "_archive"  # deleted topics are moved here, never removed
 STEP_LIMIT = 2000  # characters kept of one thought, tool input or tool result
 ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")
-WRITERS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}  # tool -> the input that names its file
+WRITERS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path", "write_file": "Path", "edit_file": "Path"}  # tool -> the input that names its file (the last two: agy's)
 SLACK_QUIET_HOURS = 24  # a topic whose Slack sessions were written to more recently than this is not deleted
 SECRET_RE = re.compile(  # file names never offered as artifacts, whatever folder they are in
     r"(^\.?env(\..*)?$|\.(pem|key|p12|pfx|jks|keystore|kdbx|asc|gpg)$|^id_[a-z0-9]+$|credential|secret|passw(or)?d|(^|[._-])tokens?([._-]|$)|wallet|cookies?\.)", re.IGNORECASE

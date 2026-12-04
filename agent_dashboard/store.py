@@ -5,8 +5,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import yaml
@@ -67,6 +69,10 @@ MAX_ROUNDS = int(CFG.get("max_rounds", 10))
 ROUTER = CFG.get("router", True)
 ROUTER_MODEL = CFG.get("router_model", "haiku")
 CLAUDE = (CFG.get("claude_bin") if isinstance(CFG.get("claude_bin"), str) else None) or shutil.which("claude") or "claude"
+AGY_HOME_BIN = Path.home() / ".local" / "bin" / "agy"  # where agy's installer puts it, often not on a service's PATH
+AGY = (CFG.get("agy_bin") if isinstance(CFG.get("agy_bin"), str) else None) or shutil.which("agy") or (str(AGY_HOME_BIN) if AGY_HOME_BIN.exists() else None)
+AGY_PREFIX = "gemini-"  # models run by agy; every other model by Claude Code
+AGY_TIMEOUT = 60  # seconds for 'agy models'
 STATE_FILE = BASE / "state.json"
 AGENTS_FILE = BASE / "agents.json"
 TOOLS = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Edit", "Write", "Bash"]
@@ -193,12 +199,39 @@ def role_path(name):
 
 def load_state():
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
-    for key in ("channels", "sessions", "threads", "cursors", "cwd", "overrides"):
+    for key in ("channels", "sessions", "threads", "cursors", "cwd", "overrides", "engines"):
         state.setdefault(key, {})
     return state
 
 
 STATE = load_state()
+
+
+def engine_of(model):
+    """"agy" for a Gemini model, "claude" for every other (and for no model: Claude Code's default)."""
+    return "agy" if model and model.startswith(AGY_PREFIX) else "claude"
+
+
+AGY_MODELS = None  # the Gemini models agy offered: asked until it gives some (e.g. once signed in), then kept
+AGY_RETRY = 300  # seconds between asks while agy gives none
+AGY_ASKED = 0.0  # time.monotonic() of the last ask that gave none
+
+
+def models():
+    """The models to choose from: Claude Code's aliases, then the Gemini models of 'agy models'. Without agy, the aliases."""
+    global AGY_MODELS, AGY_ASKED
+    if AGY_MODELS is None and AGY and (not AGY_ASKED or time.monotonic() - AGY_ASKED > AGY_RETRY):
+        found = []
+        try:
+            out = subprocess.run([AGY, "models"], capture_output=True, text=True, timeout=AGY_TIMEOUT, stdin=subprocess.DEVNULL).stdout
+            found = [line.split()[0] for line in out.splitlines() if line.startswith(AGY_PREFIX)]
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"agy models failed: {exc!r}", flush=True)
+        if found:
+            AGY_MODELS = found
+        else:
+            AGY_ASKED = time.monotonic()
+    return MODELS + (AGY_MODELS or [])
 
 
 STATE_LOCK = threading.RLock()  # save_state is called from the event loop and from HTTP threads

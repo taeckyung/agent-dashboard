@@ -40,7 +40,10 @@ def main():
             (bin_dir / name).write_text(FAKE)
             (bin_dir / name).chmod(0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "AGENT_DASHBOARD", "PYTHON", "VIRTUAL_ENV"))}
-        env |= {"HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}{home / '.local' / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log)}
+        # Without the folders that hold a real agent-dashboard: once the test's own link is gone (or was never made),
+        # "agent-dashboard uninstall" would find the machine's install on PATH and delete it.
+        path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "agent-dashboard").exists())
+        env |= {"HOME": str(home), "PATH": f"{bin_dir}{os.pathsep}{home / '.local' / 'bin'}{os.pathsep}{path}", "FAKE_LOG": str(log)}
         base = home / ".local" / "share" / "agent-dashboard"
         link = home / ".local" / "bin" / "agent-dashboard"
         darwin = sys.platform == "darwin"
@@ -74,9 +77,13 @@ def main():
         check("update installs again from the same source and restarts the service", done.returncode == 0 and "pip install" in done.stdout and str(SRC) in done.stdout and ("kickstart" in calls if darwin else "systemctl --user restart agent-dashboard" in calls))
 
         data = home / ".agent-dashboard"
+        hooks = home / ".gemini" / "config" / "hooks.json"  # agy's hooks: the dashboard's entry next to one of the user's
+        hooks.parent.mkdir(parents=True)
+        hooks.write_text(json.dumps({"mine": {"PreToolUse": []}, "agent-dashboard": {"PreToolUse": []}}))
         done = subprocess.run(["agent-dashboard", "uninstall"], env=env, capture_output=True, text=True, timeout=120)
         check("uninstall removes the service, the link and the program", done.returncode == 0 and not unit.exists() and not link.exists() and not base.exists())
         check("uninstall keeps the data folder", data.is_dir() and "kept" in done.stdout)
+        check("uninstall takes the dashboard's hook out of agy's hooks, the user's stay", json.loads(hooks.read_text()) == {"mine": {"PreToolUse": []}})
         subprocess.run(["sh", str(SRC / "install.sh"), "--user-install"], env=env, capture_output=True, text=True, timeout=600)
         done = subprocess.run(["sh", str(SRC / "install.sh"), "--user-install", "--uninstall"], env=env, capture_output=True, text=True, timeout=120)
         check("install.sh --uninstall does what agent-dashboard uninstall does", done.returncode == 0 and not unit.exists() and not link.exists() and not base.exists() and data.is_dir())

@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import approvals, controls, learn, memory, runner, store
+from . import agy_engine, approvals, controls, learn, memory, runner, store
 from .activity import ANSWER, ERROR, ERROR_RE, QUESTION, ask_note
 from .i18n import t
 from .slack_format import chunks, to_mrkdwn
@@ -194,6 +194,19 @@ def stop_thread(thread):
     return len(procs)
 
 
+def model_of(thread, name):
+    """The model of an agent's turns in a thread: the thread's /model, else the agent's, else "" (Claude Code's default)."""
+    return STATE["overrides"].get(thread, {}).get("model") or AGENTS[base(name)].get("model") or ""
+
+
+def gemini_session(thread, name):
+    """Whether the agent's session in the thread is agy's, or would be resumed by agy (the model was just changed to a
+    Gemini one): agy can neither fork nor compact it."""
+    key = f"{thread}|{name}"
+    engines = (STATE["engines"].get(key, "claude"), store.engine_of(model_of(thread, name)))
+    return bool(STATE["sessions"].get(key)) and "agy" in engines
+
+
 async def run_claude(name, prompt, members, session_id, cwd, progress, thread="", channel="", plan=False, fork=False, tools=None):
     """Run one headless Claude Code turn, streaming partial text to progress(). Returns (text, session_id).
 
@@ -201,6 +214,9 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     tools: the only tools of this run instead of the agent's, with no approval host (no token) and no MCP server:
     what is not on the list is refused without asking.
     """
+    model = model_of(thread, name)
+    if store.engine_of(model) == "agy":  # fork never reaches here: /btw and /compact refuse a Gemini session
+        return await agy_engine.run_agy(name, prompt, members, session_id, cwd, progress, thread, channel, plan, tools, model)
     cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
     topic = topic_of(channel)  # memory and instructions are kept by the topic's log folder: Slack passes the channel's id
     told = memory.instructions(topic) if topic else ""  # the topic's instructions, after the role
@@ -212,8 +228,8 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     elif agent.get("tools"):
         cmd += ["--allowedTools", agent["tools"]]
     chosen = STATE["overrides"].get(thread, {})
-    if chosen.get("model") or agent.get("model"):
-        cmd += ["--model", chosen.get("model") or agent["model"]]
+    if model:
+        cmd += ["--model", model]
     if chosen.get("effort"):
         cmd += ["--effort", chosen["effort"]]
     if MAX_BUDGET:
@@ -338,6 +354,14 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     key = f"{thread}|{name}"
     cwd = work_dir(channel, name)
     transcript = STATE["threads"].get(thread, [])
+    now = store.engine_of(model_of(thread, name))
+    if plan and now == "agy":  # refused before anything changes: the session, its CLI and what the agent has read stay
+        await say(client, channel, thread, agy_engine.plan_refused())
+        return []
+    if STATE["sessions"].get(key) and STATE["engines"].get(key, "claude") != now:  # a session of one CLI cannot go on in the other: a new one gets the whole talk (with no session, as after /clear, the cursor stays)
+        STATE["sessions"].pop(key, None)
+        STATE["cursors"].pop(key, None)
+    STATE["engines"][key] = now  # before the run: a turn stopped early keeps the session it opened (web_engine.live_turn)
     fresh = key not in STATE["cursors"]  # a new agent session handed the whole talk: its own earlier replies are part of it
     unseen = [m for m in transcript[STATE["cursors"].get(key, 0) :] if m[0] != name or fresh]
     STATE["cursors"][key] = len(transcript)
@@ -519,6 +543,8 @@ async def compact_session(client, channel, thread, name):
         pass
 
     key = f"{thread}|{name}"
+    if gemini_session(thread, name):
+        return t("Gemini 세션에서는 지원하지 않음: {command}", command="/compact")
     STOPPED.discard(thread)
     await say(client, channel, thread, t("_{name} 세션 압축 중..._", name=name))
     reply, session_id = await run_claude(name, "/compact", members_of(channel), STATE["sessions"][key], work_dir(channel, name), quiet, thread, channel)
@@ -565,6 +591,8 @@ async def btw_reply(channel, thread, name, question, progress=None):
     progress(text, tool) gets the answer as it is written.
     """
     members = members_of(channel)
+    if gemini_session(thread, name):
+        return t("Gemini 세션에서는 지원하지 않음: {command}", command="/btw")
     session = STATE["sessions"].get(f"{thread}|{name}")
     talk = "" if session else "\n\n".join(f"[{speaker}] {said}" for speaker, said in STATE["threads"].get(thread, []))
     intro = t("(지금까지의 스레드 대화)")
