@@ -644,6 +644,73 @@ def scan_cache():
         path.with_name(path.name + ".trace").unlink(missing_ok=True)
 
 
+def batch_two():
+    """UI audit F1, F2, F4, F5, F7, F10: one question in one place, clear buttons, titles that tell sessions apart."""
+    entry = lambda speaker, text, kind=None, time="2026-11-27 16:21": board.classify({"speaker": speaker, "text": text, "time": time, "stored": kind})
+    said = [entry(board.USER, "질문 시험"), entry("기획자", "확인할 것.\n\n_사용자 확인 필요: 어느 쪽? | 빠른 쪽 | 안전한 쪽_", board.QUESTION)]
+    thread = {"id": "q1", "url": "/t/general/x_q1", "web": True, "channel": "general", "entries": said, "dismissed": [], "steps": {}, "pending": board.open_items(said, (), ())}
+    waiting = web.pages.message(1, said[1], thread, full=True)
+    check("a waiting question is not written in the message too: its box above the input has it", "확인할 것." in waiting and "어느 쪽?" not in waiting and "빠른 쪽" not in waiting and "질문 1" in waiting)
+    answered = web.pages.message(1, said[1], {**thread, "pending": []}, full=True)
+    check("an answered question stays in the talk, without the list of choices", "어느 쪽?" in answered and "빠른 쪽" not in answered)
+    box = web.pages.dock(thread)
+    check("the send button of picked answers starts off", '<button class="btn pri pick" disabled="">' in box)
+    check("answering in words is a button like the choices, after them", re.search(r'</label><a class="btn" href="[^"]+#say">직접 답하기</a></span>', box) is not None)
+    check("one question needs no heading over it", "답할 질문" not in box)
+    two = {**thread, "pending": thread["pending"] + [{**thread["pending"][0], "key": "1:1", "question": "또?"}]}
+    check("two or more are counted", '<div class="dh">답할 질문 2</div>' in web.pages.dock(two))
+    form = web.pages.composer("/t/general/x_q1/say", "")
+    check("the send button names the interruption it makes while agents work", '<span class="up">↑</span><span class="cutin">끼어들기</span></button>' in form and "cutin" not in web.pages.composer("/new", ""))
+    cut = entry(board.USER, "(끼어들기) 방향 바꿔")
+    shown = web.pages.message(0, cut, {**thread, "pending": []}, full=True).split('<form class="editform"')[0]
+    check("an interrupting message carries a mark by the name, not words in its text", '<span class="to">끼어들기</span>' in shown and "(끼어들기)" not in shown)
+    check("an automatic title leaves out whom the first message named", board.plain_title("@개발자 긴작업 시작") == "긴작업 시작" and board.plain_title("@기획자, @개발자 같이") == "같이" and board.plain_title("@모두") == "@모두" and board.plain_title("메일 a@b.com 확인") == "메일 a@b.com 확인")
+    one = lambda i, title, start, last: {"id": i, "channel": "general", "url": f"/t/general/{i}", "title": title, "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False, "web": True, "summary": "s", "last": last, "entries": [{"time": start}]}
+    rows = [one("a", "같은 일", "2026-11-27 16:21", "2026-11-27 16:30"), one("b", "같은 일", "2026-11-27 16:55", "2026-11-27 17:00"), one("c", "다른 일", "2026-11-27 10:00", "2026-11-27 10:01")]
+    side = web.pages.side(rows, ["general"], "general")
+    check("sessions with one title in a topic carry their start time, others none", '<span class="at">11-27 16:21</span>' in side and '<span class="at">11-27 16:55</span>' in side and side.count('class="at"') == 2)
+    topic = web.pages.render_topic("general", rows, ["general"], ["기획자", "개발자"])
+    main = topic.split('<div class="main">')[1]
+    check("the list of a topic tells them apart too", main.count('class="at"') == 2)
+    check("the topic page names itself once, and its agents are one counted button apart from its settings", '<div class="crumb"></div>' in main and '<a href="/roles">역할 2</a><a class="set" href="/c/general">설정</a>' in main and 'class="av"' not in main.split('<div class="scroll">')[0])
+    today = dt.datetime.now().strftime("%Y-%m-%d")
+    check("a session of today shows its time in a list, an older one its date", ">09:05</span></div>" in web.pages.session_row(one("d", "t", today + " 09:00", today + " 09:05")) and ">11-27</span></div>" in web.pages.session_row(rows[2]))
+    status = {"path": "claude", "version": "1", "logged_in": True, "why": ""}
+    made = web.setup_pages.render(status, False, side='<div class="side"></div>')
+    head, body = made.split('<div class="scroll">', 1)
+    check("settings close from the top corner of the pane, and the save bar stays at its foot", '<a class="x close" href="/"' in head and '<div class="line savebar">' in body and '>×</a>' not in body)
+    check("a field under a heading of the same name has no second label, and the grey line about notification keys is gone",
+          all(f"<label>{w} <" not in body for w in ("작업 폴더", "언어", "역할 묶음")) and all(f'aria-label="{w}"' in body for w in ("작업 폴더", "언어", "역할 묶음")) and "알림 키 준비됨" not in body)
+
+
+def sidebar_states():
+    """UI audit F6: a session in the sidebar says one of three things: it waits for the user (dot), it runs (ring), it holds an unseen reply (bold)."""
+    def item(status, unread=False, current=None):
+        thread = {"id": "s", "channel": "general", "url": "/t/general/s", "title": "t", "status": status, "starred": False, "archived": False, "unread": unread, "web": True}
+        return web.pages.session_item(thread, current)
+    dot, ring = '<span class="dotq" title="입력 대기"></span>', '<span class="ring" title="진행 중"></span>'
+    waiting, seen_running, unread = item(board.WAITING), item(board.RUNNING), item(board.DONE, True)
+    check("a session that waits has the dot, no ring, and is not bold for that", dot in waiting and ring not in waiting and 'class="it sub need"' in waiting)
+    check("a running session has the ring", ring in seen_running and dot not in seen_running and 'class="it sub"' in seen_running)
+    check("an unseen reply is bold alone", 'class="it sub fresh"' in unread and dot not in unread and ring not in unread)
+    check("waiting with an unseen reply says both", 'class="it sub need fresh"' in item(board.WAITING, True) and dot in item(board.WAITING, True))
+    check("the open session keeps its dot or ring", ring in item(board.RUNNING, current="s") and dot in item(board.WAITING, current="s"))
+    check("a finished, seen session is quiet", 'class="it sub done"' in item(board.DONE) and dot not in item(board.DONE) and ring not in item(board.DONE))
+
+
+def new_topic_and_search():
+    """UI audit F11, F12: the new topic field shows an example name; a search marks what it found."""
+    side = web.pages.side([], ["general"])
+    check("the field of a new topic shows an example name, the rule of names kept as its tooltip", 'placeholder="paper-review" title="글자, 숫자, -, _"' in side)
+    thread = {"id": "f", "channel": "general", "url": "/t/general/f", "title": "Review 정리 <b>", "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False, "web": True, "summary": "s", "last": "2026-11-27 10:00", "entries": [{"time": "2026-11-27 10:00"}]}
+    main = web.pages.render_search([thread], ["general"], "review", [(thread, "먼저 REVIEW 하고 <review> 를 봄")]).split('<div class="main">')[1]
+    rows = main.split('</form>', 1)[1]
+    check("the words searched for are marked in the title and the line found, whatever the case, as written", "<mark>Review</mark> 정리 &lt;b&gt;" in rows and "<mark>REVIEW</mark> 하고 &lt;<mark>review</mark>&gt;" in rows and rows.count("<mark>") == 3)
+    odd = web.pages.render_search([thread], ["general"], "<b", [(thread, "a <b c")])
+    check("a query of markup or pattern characters is marked as plain text", "a <mark>&lt;b</mark> c" in odd and "<b c" not in odd and "<mark>.*" not in web.pages.render_search([thread], ["general"], ".*", [(thread, "abc")]))
+    check("a list that is no search marks nothing", "<mark>" not in web.pages.render_topic("general", [thread], ["general"], []))
+
+
 async def pages():
     code, body, _ = await get("/")
     check("home: the inbox across topics, old items folded apart", code == 200 and "<span class=count>3</span>" in body and "오래된 항목 1 (3일 넘음)" in body and body.index("오래된 항목") < body.index("이대로 할까요?"))
@@ -652,6 +719,11 @@ async def pages():
     listing = body.split('class="scroll"')[1]
     check("a topic page lists its sessions only and starts new ones", code == 200 and "방금 보낸 지시" in listing and "보고서 작성해 줘" not in listing and 'action="/new"' in body and 'name="channel" value="general"' in body)
     check("the new-session button opens the topic with the input box ready to type in", 'class="new" href="/?topic=general#say"' in body)
+    batch_two()
+    sidebar_states()
+    new_topic_and_search()
+    empty = web.pages.side([], [])
+    check("with no topic yet, the new-session button makes one instead of leading nowhere", '<form method="post" action="/topic"><input type="hidden" name="name" value="general"><button class="new">새 세션</button></form>' in empty and "/?topic=#say" not in empty)
     check("text from the logs is escaped once", "<script>alert" not in body and "&lt;script&gt;alert(1)" in body and "&amp;amp;" not in (await get("/?topic=" + quote("연구")))[1])
     url = "/t/" + quote("연구") + "/2026-11-27_100.1"
     code, body, _ = await get(url)
@@ -1322,6 +1394,29 @@ async def interrupting():
     core.STOPPED.discard("late")
 
 
+async def file_versions():
+    """The same name with new content is a new version: each message keeps the content it came with."""
+    url, thread = await start("버전 시험")
+    await until(idle)
+    path = ROOT / "work" / "default" / "versioned.txt"
+    path.write_text("첫 내용")
+    engine.offer(thread, path, "기획자", 1)
+    engine.offer(thread, path, "기획자", 1)  # same content again: no new version
+    path.write_text("둘째 내용")
+    engine.offer(thread, path, "기획자", 3)
+    files = engine.view(thread)["files"]
+    check("same name, new content makes a second version; same content makes none", [(f["name"], f["entry"]) for f in files] == [("versioned.txt", 1), ("versioned.txt", 3)])
+    old, new = raw_get(f"{urlsplit(url).path}/file/0")[2], raw_get(f"{urlsplit(url).path}/file/1")[2]
+    check("the first message's link shows the first content, the latest shows the second", old == "첫 내용".encode() and new == "둘째 내용".encode())
+    check("a file with versions is told apart by a version label", "v1" in (await get(url + "?tab=files"))[1] and "v2" in (await get(url + "?tab=files"))[1])
+    path.write_text("셋째 내용")
+    engine.offer(thread, path, "기획자", None)
+    engine.offer(thread, path, "기획자", None)  # still in the same turn: replaced, not stacked
+    path.write_text("셋째 고침")
+    engine.offer(thread, path, "기획자", None)
+    check("rewrites inside one turn stay one version", [f["entry"] for f in engine.view(thread)["files"]] == [1, 3, None] and raw_get(f"{urlsplit(url).path}/file/2")[2] == "셋째 고침".encode() and raw_get(f"{urlsplit(url).path}/file/0")[2] == "첫 내용".encode())
+
+
 async def made_files():
     url, thread = await start("WRITES PAUSE 파일을 만들고 고쳐 줘")
     await until(lambda: len(engine.view(thread)["files"]) == 2)
@@ -1969,7 +2064,7 @@ async def importing():
     page = (await get(url))[1]
     check("before it is brought in a Slack session is read-only, with the way to bring it in", 'action="' + url + '/say"' not in page and 'href="/import"' in page and (await post(url + "/say", {"text": "x"}))[0] == 404)
     plan = (await get("/import"))[1]
-    check("the import page tells what would come and what stays, and why", "세션 2개 가져오기" in plan and "Slack에서 작업 중인 세션 1" in plan and f"작업 폴더 {other}" in plan and "에이전트 기획자 · 연구원" in plan and 'href="/import"' in (await get("/"))[1])
+    check("the import page tells what would come and what stays, and why", "세션 2개 가져오기" in plan and "Slack에서 작업 중인 세션 1" in plan and f"작업 폴더 {other}" in plan and "에이전트 기획자 · 연구원" in plan and 'href="/import"' in (await get("/settings"))[1])
     code, _, where = await post("/import")
     t = by()
     check("the sessions come in as sessions of this workplace; the one the Slack bot works on stays", code == 303 and where == "/import" and t["200.1"]["web"] and t["200.3"]["web"] and not t["200.2"]["web"] and "세션 2개를 가져옴" in (await get("/import"))[1])
@@ -2075,7 +2170,7 @@ async def managing():
     found = (await get("/?q=" + quote("찾을 제목")))[1]
     check("search finds a session by its title, archived or not", "<span class=count>1</span>" in found and f'href="{url}"' in found and "보관됨" in found)
     found = (await get("/?q=" + quote("R&D 문서")))[1]
-    check("search finds text inside the messages and shows it escaped", "슬랙 세션의 새 이름" in found and "R&amp;D 문서를 완료했습니다" in found)
+    check("search finds text inside the messages and shows it escaped", "슬랙 세션의 새 이름" in found and "<mark>R&amp;D 문서</mark>를 완료했습니다" in found)
     check("search for nothing known finds nothing; markup in the query is escaped", "찾은 세션 없음" in (await get("/?q=%3Cscript%3Ex"))[1] and "<script>x" not in (await get("/?q=%3Cscript%3Ex"))[1])
     await post(url + "/archive", {"keep": ""})
     await post("/t/general/2026-11-27_100.6/archive", {})
@@ -2138,7 +2233,14 @@ async def topics():
     check("a topic with a running session is not deleted", "진행 중인 세션" in body and "새주제-1" in engine.topics())
     await post(url2 + "/stop")
     await until(idle)
+    mine, other = ROOT / "work" / "default" / "ver-a.txt", ROOT / "work" / "default" / "ver-b.txt"
+    mine.write_text("a"), other.write_text("b")
+    engine.offer(thread, mine, "연구원", 1)
+    engine.offer("keep.1", other, "연구원", 1)
+    kept_dir, gone_dir = engine.versions_dir("keep.1"), engine.versions_dir(thread)
+    check("versions are copied per session", gone_dir.is_dir() and kept_dir.is_dir())
     code, _, where = await post(page + "/delete", {"confirm": "새주제-1"})
+    check("deleting a topic removes its sessions' version copies and no other session's", not gone_dir.exists() and kept_dir.is_dir())
     kept = list((ROOT / "logs" / "_archive").glob("새주제-1_*/*.md"))
     check("deleting moves the logs to the archive and keeps the files", code == 303 and where == "/" and "새주제-1" not in engine.topics() and len(kept) == 2)
     code, body, _ = await post("/c/general/delete", {"confirm": "general"})
@@ -2595,7 +2697,7 @@ async def usage_corner():
     await until(idle)
     shown = [(await get(p))[1] for p in ("/", "/?topic=general", "/skills", url)]
     side = json.loads((await get(url + "/live"))[1])["side"]
-    check("every page and the live sidebar carry the usage at the bottom of the sidebar", all('<div class="usage">usage</div><details class="settings' in s for s in [*shown, side]))
+    check("every page and the live sidebar carry the usage at the bottom of the sidebar", all('<div class="usage">usage</div><a class="it settings' in s for s in [*shown, side]))
     agy_5h = dt.datetime.fromisoformat("2099-12-04T10:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
     agy_week = dt.datetime.fromisoformat("2099-12-11T05:03:16Z").astimezone().strftime("%m/%d %H:%M %Z")
     agy_py = ROOT / "fake_agy.py"
@@ -2614,7 +2716,7 @@ async def usage_corner():
         store.AGY = str(agy_bin)
         await web.refresh_usage()
         want_both = f"Claude Code: usage / Gemini: 주간 사용량: 14% · 초기화 {agy_week} / 5시간 사용량: 25% · 초기화 {agy_5h}"
-        check("refresh_usage shows both Claude Code and Gemini when agy is available", web.pages.USAGE == want_both and f'<div class="usage">{want_both}</div><details class="settings' in (await get("/"))[1])
+        check("refresh_usage shows both Claude Code and Gemini when agy is available", web.pages.USAGE == want_both and f'<div class="usage">{want_both}</div><a class="it settings' in (await get("/"))[1])
         gemini = want_both.split("Gemini: ", 1)[1]
         check("usage_rows reads a bar per Gemini window with its reset time", web.pages.usage_rows("Claude Code: 세션 사용량: 12% / Gemini: " + gemini) == [("세션 사용량", 12, ""), ("Gemini 주간 사용량", 14, f"초기화 {agy_week}"), ("Gemini 5시간 사용량", 25, f"초기화 {agy_5h}")])
     finally:
@@ -2628,14 +2730,32 @@ async def usage_corner():
     web.pages.USAGE = "<b>50%</b>"
     check("the usage text is escaped", "&lt;b&gt;50%&lt;/b&gt;" in (await get("/"))[1])
     check("the costly call has its own slow clock, not the 2-second page refresh", web.USAGE_EVERY >= 60)
-    check("only the session list scrolls: the corner (usage, settings) is outside the scroll area", "overflow-y:auto" in web.pages.CSS.split(".side .sidescroll {")[1].split("}")[0] and "overflow:hidden" in web.pages.CSS.split(".side {")[1].split("}")[0] and re.search(r'</div><div class="sidedock">.*</details></div></div>$', (await get("/"))[1].split('<div class="main">')[0].split('<div class="side"')[1], re.S) is not None)
+    check("only the session list scrolls: the corner (usage, settings) is outside the scroll area", "overflow-y:auto" in web.pages.CSS.split(".side .sidescroll {")[1].split("}")[0] and "overflow:hidden" in web.pages.CSS.split(".side {")[1].split("}")[0] and re.search(r'</div><div class="sidedock">.*<a class="it settings[^>]*>설정</a></div></div>$', (await get("/"))[1].split('<div class="main">')[0].split('<div class="side"')[1], re.S) is not None)
     home = (await get("/"))[1]
-    menu = re.search(r'<details class="settings[^"]*"><summary[^>]*>설정</summary>(.*?)</details>', home)
-    inside = menu.group(1) if menu else ""
-    check("the bottom of the sidebar has one settings entry holding skills, the Slack import, notifications and the colour theme",
-          bool(menu) and 'href="/skills"' in inside and 'href="/import"' in inside and 'id="push"' in inside and 'id="theme"' in inside
-          and home.count('href="/skills"') == 1 and home.count('id="push"') == 1)
-    themes = re.findall(r'<option value="([a-z]+)"', inside)
+    side = home.split('<div class="main">')[0]
+    check("the bottom of the sidebar has one plain settings link: no menu in between", side.count('href="/settings"') == 1 and "<details class=\"settings" not in home and 'id="theme"' not in side and 'href="/skills"' not in side)
+    shown = (await get("/settings"))[1].split('<div class="main">', 1)[1]
+    check("the settings page holds roles, skills and the Slack import as tabs, with notifications and the colour theme in its body",
+          all(f'href="{p}"' in shown for p in ("/settings", "/roles", "/skills", "/import")) and 'id="push"' in shown and 'id="theme"' in shown)
+    for path in ("/roles", "/skills", "/import"):
+        main = (await get(path))[1].split('<div class="main">', 1)[1]
+        check(f"{path} keeps the settings tabs, itself marked", f'<a class="tab on" href="{path}">' in main and 'href="/settings"' in main)
+    inside = shown
+    asked, real = [], web.setup.claude_status
+    async def counted():
+        asked.append(1)
+        return {"path": "claude", "version": "9.9", "logged_in": True, "why": ""}
+    web.setup.claude_status, web.STATUS_FRESH = counted, 3600
+    web.STATUS.clear()
+    first, second = (await get("/settings"))[1], (await get("/settings"))[1]
+    check("a login that was seen is kept: the next settings page opens without asking Claude Code again", len(asked) == 1 and "9.9" in first and "9.9" in second)
+    web.STATUS_FRESH = 0
+    await get("/settings")
+    await until(lambda: len(asked) == 2, 3)
+    check("an old answer is shown at once and asked again behind the page", len(asked) == 2)
+    web.setup.claude_status, web.STATUS_FRESH = real, 60
+    web.STATUS.clear()
+    themes = re.findall(r'<option value="([a-z]+)"', inside.split('id="theme"')[1].split("</select>")[0])
     check("the themes offered are those the stylesheet colours, light first and dark among them",
           themes[:1] == ["light"] and "dark" in themes and all(f':root[data-theme="{t}"]' in home for t in themes[1:]))
     vscode = ["darkmodern", "lightmodern", "monokai", "solarizeddark", "solarizedlight", "quietlight"]
@@ -3022,7 +3142,7 @@ async def main():
     control_lines()
     tail_lines()
     work_clock()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, file_versions, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)

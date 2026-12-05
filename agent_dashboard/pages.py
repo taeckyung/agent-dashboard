@@ -17,8 +17,8 @@ from . import artifacts
 from . import auth
 from .i18n import html_lang, js_words, t as tr
 from . import mdhtml
-from .activity import QUESTION, one_line, typed, without_halt
-from .board import DONE, OLD_DAYS, RECORD, RUNNING, STALLED, USER, WAITING, app_badge
+from .activity import ADDED_HEADS, ASK_NOTE_RE, QUESTION, ask_note, one_line, typed, without_halt
+from .board import DONE, OLD_DAYS, RECORD, RUNNING, STALLED, USER, WAITING, app_badge, asked
 from .flowchart import flow_list, flow_svg
 from . import store
 from . import summary
@@ -111,6 +111,7 @@ def page(title, kind, columns):
     )
 
 
+FIRST_TOPIC = "general"  # made by the new-session button while there is no topic
 LATEST = 5  # sessions an open topic shows before its "show all" button
 
 
@@ -144,6 +145,31 @@ def stalled_text(item):
     return f"{who} {tr('· 마지막 메시지:')} {item['summary']}"
 
 
+def new_session(topic):
+    """The sidebar's button: the topic's input box. With no topic yet it makes the first one, which opens with that box."""
+    if topic:
+        return f'<a class="new" href="/?topic={quote(topic)}#say">{tr("새 세션")}</a>'
+    return f'<form method="post" action="/topic"><input type="hidden" name="name" value="{FIRST_TOPIC}"><button class="new">{tr("새 세션")}</button></form>'
+
+
+def settings_head(current):
+    """The heading of the settings pane: its parts as tabs, the current one marked."""
+    parts = [("/settings", "일반"), ("/roles", "역할"), ("/skills", "스킬"), *([("/import", "Slack에서 가져오기")] if SLACK_IMPORT else [])]
+    close = f'<a class="x close" href="/" title="{tr("닫기")}" aria-label="{tr("닫기")}">×</a>'
+    return head("", tr("설정"), pill=close, tabs="".join(f'<a class="tab{" on" if path == current else ""}" href="{path}">{esc(tr(name))}</a>' for path, name in parts))
+
+
+def browser_settings(push_ready):
+    """What this browser keeps for itself: notifications (app.js shows the button where push works) and the colour theme."""
+    themes = "".join(f'<option value="{key}">{esc(tr(name))}</option>' for key, name in THEMES)
+    notify = f'<button class="btn" id="push" type="button" hidden>{tr("알림 켜기")}</button>' + ("" if push_ready else f'<p class="warn">{esc(tr("알림 키를 만들지 못함 (pywebpush 없음)."))}</p>')
+    return f'<h2>{esc(tr("알림"))}</h2>{notify}<h2>{esc(tr("색 테마"))}</h2><select id="theme" aria-label="{esc(tr("색 테마"))}">{themes}</select>'
+
+
+def logout_form():
+    return f'<form class="skillform" method="post" action="/logout"><button class="btn">{esc(tr("로그아웃"))}</button></form>' if auth.required() else ""
+
+
 def side(threads, topics, chosen=None, current=None, now=None, query=""):
     """The sidebar: search, the inbox, then the topics. Only what waits for the user is bright and carries a number.
 
@@ -151,14 +177,15 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
     current is the id of the open session. The chosen topic and the open session are marked, softly.
     """
     fresh, _ = waiting_items(threads, now)
+    twins = twin_times(visible(threads))
     rows = [
-        f'<div class="ws"><a href="/?home=1">{tr("에이전트 작업")}</a><a class="new" href="/?topic={quote(chosen or (topics[0] if topics else ""))}#say">{tr("새 세션")}</a></div>'
+        f'<div class="ws"><a href="/?home=1">{tr("에이전트 작업")}</a>{new_session(chosen or (topics[0] if topics else ""))}</div>'
         f'<form class="search" method="get" action="/"><input name="q" value="{esc(query)}" placeholder="{tr("검색")}"></form>'
         f'<a class="it unread{"" if chosen or query else " on"}" href="/"><span class="nm">{tr("입력 대기")}</span>{f"<span class=badge>{len(fresh)}</span>" if fresh else ""}</a>'
     ]
     starred = [t for t in threads if t["starred"]]  # favourites of every topic, archived ones too
     if starred:
-        rows += [f'<div class="sec"><span>{tr("즐겨찾기")}</span></div>', *(session_item(t, current).replace('class="it sub', 'class="it sub fav', 1) for t in starred)]
+        rows += [f'<div class="sec"><span>{tr("즐겨찾기")}</span></div>', *(session_item(t, current, twins.get(t["id"], "")).replace('class="it sub', 'class="it sub fav', 1) for t in starred)]
     rows.append(f'<div class="sec"><span>{tr("주제")}</span></div>')
     for name in topics:
         need = sum(t["channel"] == name for t, _ in fresh)
@@ -166,10 +193,10 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
         on = " on" if name == chosen else ""
         more = f'<a class="more" href="/c/{quote(name)}" title="{tr("주제 설정")}">···</a>' if name == chosen else ""
         mine = [t for t in visible(threads) if t["channel"] == name]  # latest first
-        subs = [session_item(t, current) for t in mine[:LATEST]]
+        subs = [session_item(t, current, twins.get(t["id"], "")) for t in mine[:LATEST]]
         if len(mine) > LATEST:  # the rest behind a button; app.js keeps what the user chose, as with the folds
             subs.append(
-                f'<div class="rest">{"".join(session_item(t, current) for t in mine[LATEST:])}</div><button class="it sub bulk showall" type="button">'
+                f'<div class="rest">{"".join(session_item(t, current, twins.get(t["id"], "")) for t in mine[LATEST:])}</div><button class="it sub bulk showall" type="button">'
                 f'<span class="less">{tr("전체 보기")} {len(mine)}</span><span class="fewer">{tr("접기")}</span></button>'
             )
         whole = any(t["id"] == current for t in mine[LATEST:])  # the open session is never hidden
@@ -183,40 +210,56 @@ def side(threads, topics, chosen=None, current=None, now=None, query=""):
             f'<a class="nm" href="/?topic={quote(name)}" draggable="false"><span class="hash">#</span>{esc(label(name))}</a>'
             f'{more}{f"<span class=badge>{need}</span>" if need else ""}</div><div class="subs">{"".join(subs)}</div></div>'
         )
-    themes = "".join(f'<option value="{key}">{esc(tr(name))}</option>' for key, name in THEMES)
     rows.append(
         f'<details class="add"><summary>{tr("＋ 새 주제")}</summary><form method="post" action="/topic">'
-        f'<input name="name" required maxlength="40" placeholder="{tr("글자, 숫자, -, _")}"><button class="btn">{tr("만들기")}</button></form></details>'
+        f'<input name="name" required maxlength="40" placeholder="paper-review" title="{tr("글자, 숫자, -, _")}"><button class="btn">{tr("만들기")}</button></form></details>'
     )
-    dock = (
-        f'<div class="sidedock">' + usage_html(USAGE)
-        + f'<details class="settings foot"><summary class="it">{tr("설정")}</summary><div class="pop">'
-        f'<a class="it foot2" href="/settings"><span class="nm">{esc(tr("설정"))}</span></a><a class="it foot2" href="/roles"><span class="nm">{esc(tr("역할"))}</span></a>'
-        f'<a class="it foot2" href="/skills"><span class="nm">{tr("스킬")}</span></a>' + (f'<a class="it foot2" href="/import"><span class="nm">{tr("Slack에서 가져오기")}</span></a>' if SLACK_IMPORT else "")
-        + f'<button class="it foot2" id="push" type="button" hidden>{tr("알림 켜기")}</button>'
-        f'<label class="it foot2">{tr("색 테마")}<select id="theme">{themes}</select></label>'
-        + ('<form method="post" action="/logout"><button class="it foot2">' + esc(tr("로그아웃")) + '</button></form>' if auth.required() else "")
-        + '</div></details></div>'
-    )
+    dock = f'<div class="sidedock">{usage_html(USAGE)}<a class="it settings" href="/settings">{tr("설정")}</a></div>'
     return f'<div class="side" data-unread="{sum(1 for t in threads if t.get("unread"))}" data-badge="{app_badge(threads)}"><div class="sidescroll">{"".join(rows)}</div>{dock}</div>'
 
 
-def session_item(thread, current=None):
-    need = thread["status"] == WAITING
-    kind = " on" if thread["id"] == current else " unread" if need else " fresh" if thread.get("unread") else " done" if thread["status"] == DONE else ""
+def moment(when):
+    """A "YYYY-MM-DD HH:MM" as short as it can be told: today's by the time, another day's with its date."""
+    return when[11:16] if when[:10] == dt.date.today().isoformat() else when[5:16]
+
+
+def twin_times(threads):
+    """thread id -> when it began, for the sessions that share their title with another of the same topic."""
+    seen = {}
+    for t in threads:
+        seen.setdefault((t["channel"], t["title"]), []).append(t)
+    return {t["id"]: moment(t["entries"][0]["time"]) for same in seen.values() if len(same) > 1 for t in same}
+
+
+def at_mark(when):
+    return f'<span class="at">{esc(when)}</span>' if when else ""
+
+
+def session_item(thread, current=None, when=""):
+    need, unread = thread["status"] == WAITING, thread.get("unread")
+    read = " done" if thread["status"] == DONE else ""
+    kind = " on" if thread["id"] == current else (" need" if need else "") + (" fresh" if unread else read)  # bold says unseen, nothing else
     drag = f' draggable="true" data-session="{esc(thread["id"])}" data-topic="{esc(thread["channel"])}" data-title="{esc(thread["title"])}"'
     flags = {"star": thread["starred"], "kept": thread["archived"], "busy": thread["status"] == RUNNING and thread.get("web"), "ro": not thread.get("web")}
     drag += "".join(f' data-{key}="1"' for key, on in flags.items() if on)  # what the right-click menu offers (app.js)
     star = '<span class="star">★</span>' if thread["starred"] else ""
-    return f'<a class="it sub{kind}" href="{esc(thread["url"])}"{drag}><span class="nm">{esc(thread["title"])}</span>{star}{"<span class=dotq></span>" if need else ""}</a>'
+    shape, says = ("dotq", WAITING) if need else ("ring", RUNNING) if thread["status"] == RUNNING else ("", "")
+    mark = f'<span class="{shape}" title="{esc(tr(says))}"></span>' if shape else ""
+    return f'<a class="it sub{kind}" href="{esc(thread["url"])}"{drag}><span class="nm">{esc(thread["title"])}</span>{at_mark(when)}{star}{mark}</a>'
 
 
-def session_row(t, snippet=None):
+def marked(text, query):
+    """Text escaped for the page, every place that holds the words searched for marked, whatever the case."""
+    parts = re.split(f"({re.escape(query)})", text, flags=re.IGNORECASE) if query else [text]
+    return "".join(f"<mark>{esc(part)}</mark>" if i % 2 else esc(part) for i, part in enumerate(parts))
+
+
+def session_row(t, snippet=None, when="", query="", lead=""):
     """A session as a line of a list in the main column: topic pages and search results."""
     state = (tr("보관됨") + " · " if t["archived"] else "") + status_label(t)
     return (
-        f'<a class="row{" need" if t["status"] == WAITING else ""}" href="{esc(t["url"])}"><div class="t"><span>{esc(t["title"])}</span><span>{esc(t["last"][5:10])}</span></div>'
-        f'<div class="s">{esc(t["summary"] if snippet is None else snippet)}</div><div class="st">{esc(state)}</div></a>'
+        f'<a class="row{" need" if t["status"] == WAITING else ""}" href="{esc(t["url"])}"><div class="t"><span>{marked(t["title"], query)}{at_mark(when)}</span><span>{esc(t["last"][11:16] if t["last"][:10] == dt.date.today().isoformat() else t["last"][5:10])}</span></div>'
+        f'<div class="s">{esc(lead)}{marked(t["summary"] if snippet is None else snippet, query)}</div><div class="st">{esc(state)}</div></a>'
     )
 
 
@@ -237,11 +280,12 @@ def question_row(thread, item, back="", kind=False, link=None):
     acts = ""
     if not item.get("key"):  # a card: it is answered on the card, in the session
         return f'<div class="q">{lead}{text}<a class="btn" href="{url}">{tr("열기")}</a></div>'
-    if thread["web"] and item.get("options"):
+    words_too = f'<a class="btn" href="{url}?answer={quote(item["key"])}#say">{tr("직접 답하기")}</a>' if thread["web"] and item["kind"] == QUESTION else ""
+    if thread["web"] and item.get("options"):  # answering in words stands with the choices, as the last of them
         form = esc(f"pick-{thread['id']}")
-        acts += '<span class="acts">' + "".join(f'<label class="btn opt"><input type="radio" name="pick|{esc(item["key"])}" value="{esc(o)}" form="{form}">{esc(o)}</label>' for o in item["options"]) + "</span>"
-    if thread["web"] and item["kind"] == QUESTION:
-        acts += f'<a class="btn txt" href="{url}?answer={quote(item["key"])}#say">{tr("직접 답하기")}</a>'
+        acts += '<span class="acts">' + "".join(f'<label class="btn opt"><input type="radio" name="pick|{esc(item["key"])}" value="{esc(o)}" form="{form}">{esc(o)}</label>' for o in item["options"]) + f"{words_too}</span>"
+    else:
+        acts += words_too
     acts += f'<form class="acts" method="post" action="{url}/dismiss">{key}<button class="x" title="{tr("답하지 않고 닫기")}">×</button></form>'
     return f'{row}{lead}{text}{acts}</div>'
 
@@ -251,14 +295,15 @@ def pick_form(thread, back=""):
     if not thread["web"] or not any(item.get("key") and item.get("options") for item in thread["pending"]):
         return ""
     hidden = f'<input type="hidden" name="back" value="{esc(back)}">' if back else ""
-    return f'<form id="{esc(f"pick-{thread["id"]}")}" class="q send-picks" method="post" action="{esc(thread["url"])}/say">{hidden}<button class="btn pri pick">{tr("선택한 답 전달")}</button></form>'
+    return f'<form id="{esc(f"pick-{thread["id"]}")}" class="q send-picks" method="post" action="{esc(thread["url"])}/say">{hidden}<button class="btn pri pick" disabled="">{tr("선택한 답 전달")}</button></form>'
 
 
 def dock(thread):
     """The questions of a session that wait for the user, right above the input box: always in view."""
-    asked = [question_row(thread, item) for item in thread["pending"] if item["kind"] != STALLED]
+    waiting = [question_row(thread, item) for item in thread["pending"] if item["kind"] != STALLED]
     stopped = [question_row(thread, item) for item in thread["pending"] if item["kind"] == STALLED]
-    parts = (f'<div class="dh">{tr("답할 질문")} {len(asked)}</div>{"".join(asked)}' if asked else "") + (f'<div class="dh">{tr("멈춘 작업")} {len(stopped)}</div>{"".join(stopped)}' if stopped else "")
+    count = f'<div class="dh">{tr("답할 질문")} {len(waiting)}</div>' if len(waiting) > 1 or (waiting and stopped) else ""
+    parts = (count + "".join(waiting)) + (f'<div class="dh">{tr("멈춘 작업")} {len(stopped)}</div>{"".join(stopped)}' if stopped else "")
     return f'<div class="dock">{parts}{pick_form(thread)}</div>' if parts else ""
 
 
@@ -335,7 +380,7 @@ def composer(action, placeholder, topic=None, answering=None):
         '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/></svg></button>'
         f'<label class="btn txt"><input type="checkbox" name="plan" value="1"> {tr("계획 먼저")}</label>'
         f'<span class="sp"></span><button class="btn cut" title="{tr("작업이 끝난 뒤 전달 (Ctrl+Enter)")}">{tr("끝난 뒤 전달")}</button>'
-        + (f'<button class="send" name="interrupt" value="1" title="{tr("보내기: 작업 중이면 즉시 멈추고 이 지시를 진행 담당에게 전달 (Enter)")}">↑</button><button class="stop" formaction="{esc(action[:-4])}/stop" formnovalidate title="{tr("작업 중단")}">■</button>' if action.endswith("/say") else f'<button class="send" title="{tr("보내기 (Enter)")}">↑</button>')
+        + (f'<button class="send" name="interrupt" value="1" title="{tr("보내기: 작업 중이면 즉시 멈추고 이 지시를 진행 담당에게 전달 (Enter)")}"><span class="up">↑</span><span class="cutin">{tr("끼어들기")}</span></button><button class="stop" formaction="{esc(action[:-4])}/stop" formnovalidate title="{tr("작업 중단")}">■</button>' if action.endswith("/say") else f'<button class="send" title="{tr("보내기 (Enter)")}">↑</button>')
         + '</div></form>'
     )
 
@@ -393,7 +438,8 @@ def render_inbox(threads, topics, at=None, kind="inbox", now=None):
 def render_search(threads, topics, query, found):
     """Sessions whose title or text holds the query. found: (thread, snippet) pairs, archived sessions included."""
     form = f'<form class="search big" method="get" action="/"><input name="q" value="{esc(query)}" placeholder="{tr("제목과 본문에서 찾기")}" autofocus></form>'
-    rows = "".join(session_row(t, f"# {label(t['channel'])} · {snippet}") for t, snippet in found) or (f'<p class="hint pad">{tr("찾은 세션 없음")}</p>' if query else "")
+    twins = twin_times([t for t, _ in found])
+    rows = "".join(session_row(t, snippet, twins.get(t["id"], ""), query, f"# {label(t['channel'])} · ") for t, snippet in found) or (f'<p class="hint pad">{tr("찾은 세션 없음")}</p>' if query else "")
     main = f'<div class="main">{head("", f"{tr('검색:')} {query}" if query else tr("검색"), pill=f"<span class=count>{len(found)}</span>" if query else "")}<div class="scroll">{form}{rows}</div></div>'
     return page(f"{tr('검색:')} {query}", "search", [side(threads, topics, None, None, None, query), main])
 
@@ -401,9 +447,10 @@ def render_search(threads, topics, query, found):
 def render_topic(topic, threads, topics, members, archived=False):
     """A topic with no session open: its sessions, and the place to start one."""
     mine = [t for t in threads if t["channel"] == topic and t["archived"] == archived]
-    rows = "".join(session_row(t) for t in mine) or f'<p class="hint pad">{tr("세션 없음")}</p>'
-    tabs = f'<span class="tab on">{tr("보관된 세션") if archived else tr("세션")} {len(mine)}</span><span class="right">{"".join(avatar(m) for m in members)}<a href="/c/{quote(topic)}">{tr("설정")}</a></span>'
-    main = f'<div class="main">{head(f"# {esc(label(topic))}", label(topic), tabs)}<div class="scroll">{rows}</div>{composer("/new", tr("새 세션: 에이전트에게 맡길 일. @이름으로 지목, @모두는 전원"), topic)}</div>'
+    twins = twin_times(mine)
+    rows = "".join(session_row(t, when=twins.get(t["id"], "")) for t in mine) or f'<p class="hint pad">{tr("세션 없음")}</p>'
+    tabs = f'<span class="tab on">{tr("보관된 세션") if archived else tr("세션")} {len(mine)}</span><span class="right"><a href="/roles">{tr("역할")} {len(members)}</a><a class="set" href="/c/{quote(topic)}">{tr("설정")}</a></span>'
+    main = f'<div class="main">{head("", label(topic), tabs)}<div class="scroll">{rows}</div>{composer("/new", tr("새 세션: 에이전트에게 맡길 일. @이름으로 지목, @모두는 전원"), topic)}</div>'
     return page(label(topic), "main", [side(threads, topics, topic), main])
 
 
@@ -471,7 +518,7 @@ def render_skills(threads, topics, made, editing=None, notes=(), draft=None):
         f'<div class="line"><button class="btn pri">{tr("저장") if editing else tr("만들기")}</button>{f"<a class=btn href=/skills>{tr('취소')}</a>" if editing else ""}</div></form>'
         f'<p class="hint">{tr("기존 스킬과 플러그인 스킬은 여기서 바꿀 수 없음.")}</p>'
     )
-    main = f'<div class="main">{head("", tr("스킬"))}<div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
+    main = f'<div class="main">{settings_head("/skills")}<div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
     return page(tr("스킬"), "main", [side(threads, topics), main])
 
 
@@ -500,7 +547,7 @@ def render_import(threads, topics, rows, settings, unmatched, result=None):
         f'<p class="hint">{tr("여러 번 눌러도 됨. 여기서 이미 이어 쓴 세션은 덮어쓰지 않음. Slack의 기록은 건드리지 않음.")} '
         f'{tr("가져온 뒤에는 그 세션을 여기서만 이어 쓸 것: Slack에서도 이어 쓰면 기록이 둘로 갈라짐.")}</p>'
     )
-    main = f'<div class="main">{head("", tr("Slack에서 가져오기"))}<div class="scroll pad">{body}</div></div>'
+    main = f'<div class="main">{settings_head("/import")}<div class="scroll pad">{body}</div></div>'
     return page(tr("Slack에서 가져오기"), "main", [side(threads, topics), main])
 
 
@@ -548,6 +595,18 @@ def edit_form(index, entry, thread):
     )
 
 
+def unasked(text, index, thread):
+    """A reply's text without the questions its box above the input holds (or that were closed: struck through under it).
+    An answered question stays, without its list of choices."""
+    held = {item["question"] for item in [*thread["pending"], *thread["dismissed"]] if item.get("key", "").split(":")[0] == str(index)}
+
+    def line(found):
+        question = asked(found.group(1), True)["question"]
+        return "" if question in held else found.group(0).replace(found.group(1), question)
+
+    return ASK_NOTE_RE.sub(line, text).strip()
+
+
 def message(index, entry, thread, opened=None, files=(), full=False):
     """One log entry. The steps open in the panel, from the right-click menu (app.js). full: the original as written; otherwise its first line."""
     asks = sum(1 for item in thread["pending"] if item.get("key", "").split(":")[0] == str(index))
@@ -560,7 +619,14 @@ def message(index, entry, thread, opened=None, files=(), full=False):
     )
     quiet = " rec" if entry["kind"] == RECORD or entry["speaker"] == "봇" else ""
     kind = f"{RECORD} · " if entry["kind"] == RECORD else ""
-    body = f'<div class="body md">{render_md(without_halt(entry["text"]))}</div>' if full else f'<div class="body">{esc(kind + entry["summary"])}</div>'
+    text, summed = without_halt(entry["text"]) if full else "", entry.get("summary", "")
+    cut = next((h for h in ADDED_HEADS if entry["speaker"] == USER and entry["text"].startswith(h)), "")
+    if cut:  # said by a mark beside the name, not by words in the message
+        to = f'<span class="to">{tr("끼어들기")}</span>{to}'
+        text, summed = text.removeprefix(cut), summed.removeprefix(cut)
+    elif full and entry["speaker"] != USER and thread.get("web"):
+        text = unasked(text, index, thread)
+    body = f'<div class="body md">{render_md(text)}</div>' if full else f'<div class="body">{esc(kind + summed)}</div>'
     web = ' data-web="1"' if thread.get("web") else ""  # branching and editing are offered only where the session goes on here
     return (
         f'<div class="msg{quiet}{" sel" if opened == index else ""}" data-i="{index}"{web} tabindex="0">{avatar(entry["speaker"])}<div><div class="l1"><span class="nm">{esc(shown(entry["speaker"]))}</span>'
@@ -664,7 +730,7 @@ def pane(thread, index, close, extra=""):
 def file_chips(thread, files, tab=""):
     """Files as buttons under a message: the name and the kind. Each opens in the panel, beside what is on screen."""
     out = [
-        f'<a class="file" href="{esc(thread["url"])}?f={info["n"]}{tab}"><span>{esc(info["name"])}</span>'
+        f'<a class="file" href="{esc(thread["url"])}?f={info["n"]}{tab}"><span>{esc(info["name"])}{f" v{info['version']}" if info.get("version") else ""}</span>'
         f'<span class="meta">{esc(tr(info["kind"]))} · {artifacts.size_label(info["size"])}</span></a>'
         for info in files
     ]

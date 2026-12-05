@@ -33,10 +33,13 @@ def kind_of(name):
 def describe(number, item):
     """What the pages need about one registered file. item: its path, or {"path", "entry"} with the entry it came with."""
     path = Path(item["path"] if isinstance(item, dict) else item)
+    source = str(path)
+    if isinstance(item, dict) and item.get("snap") and Path(item["snap"]).is_file():  # the content as it was offered, not what the file holds now
+        path = Path(item["snap"])
     size = path.stat().st_size if path.is_file() else 0
     agent = item.get("agent") if isinstance(item, dict) else None
     name = path.name.split("_", 1)[1] if agent == "사용자" and "_" in path.name else path.name  # an attachment is saved under a number and its name
-    return {"n": number, "path": str(path), "name": name, "kind": kind_of(path.name), "size": size, "entry": item.get("entry") if isinstance(item, dict) else None, "agent": agent}
+    return {"n": number, "path": str(path), "source": source, "name": name, "kind": kind_of(path.name), "size": size, "entry": item.get("entry") if isinstance(item, dict) else None, "agent": agent}
 
 
 def size_label(size):

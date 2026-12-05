@@ -109,8 +109,8 @@ def main(argv=None):
     svc.add_argument("--no-start", action="store_true", help="only write the files; do not call the service manager")
     svc.add_argument("--system", action="store_true", help="with sudo: run as a dedicated account without privileges, as a system service (Linux, macOS)")
     svc.add_argument("--user", default="agent-dashboard", help="--system: the account to run as (made when missing; refused when in sudo/wheel/admin)")
-    svc.add_argument("--yes", action="store_true", help="--system: install Claude Code for the account without asking")
-    svc.add_argument("--no-login", action="store_true", help="--system: do not open the Claude Code login at the end")
+    svc.add_argument("--yes", action="store_true", help="--system: install Claude Code and Antigravity CLI (agy) for the account without asking")
+    svc.add_argument("--no-login", action="store_true", help="--system: do not open the Claude Code and agy logins at the end")
     svc.add_argument("--root", help=argparse.SUPPRESS)  # a folder standing in for /: staged installs and tests
     svc.add_argument("--platform", default=sys.platform, help=argparse.SUPPRESS)
     svc.set_defaults(func=service)

@@ -14,6 +14,8 @@
 # upload_dirs:                        # extra folders agents may upload files from
 #   - ~/shared
 # board_port: 8787
+# tailscale_wait_sec: 120             # web: a start without a Tailscale address (at boot) keeps asking for one this long
+# tailscale_retry_sec: 3              # ... this often
 
 max_rounds: 10          # handoff steps per user message
 # lead: planner          # agent that answers unaddressed messages first (default: the one marked lead in agents.json)

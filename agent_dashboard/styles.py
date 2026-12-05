@@ -100,26 +100,29 @@ button { font:inherit; cursor:pointer; }
 .side .sub { padding-left:32px; font-size:14px; }
 .side .sub.done { color:#8D9096; }
 .side .sub.bulk { color:#7E8188; font-size:13px; }  /* 'show all' and 'archived': actions on the list, not sessions in it: quiet, one size (the button and the link would differ) */
-.side .sub .dotq { width:7px; height:7px; border-radius:50%; background:#fff; flex:none; }
+.side .sub .dotq { width:8px; height:8px; border-radius:50%; background:color-mix(in srgb,var(--accent),#fff 40%); flex:none; }  /* waits for the user: the accent, lightened for the dark sidebar */
+.side .sub .ring { width:9px; height:9px; box-sizing:border-box; border-radius:50%; border:2px solid #8D9096; border-top-color:transparent; animation:spin 1.6s linear infinite; flex:none; }  /* running */
+@keyframes spin { to { transform:rotate(360deg); } }
 .side .add summary { font-size:13px; color:#8D9096; padding:8px 10px; cursor:pointer; list-style:none; }
 .side .add summary::-webkit-details-marker { display:none; }
 .side .add form { padding:0 10px 8px; display:grid; gap:6px; }
-.side .settings { position:relative; flex:none; margin:2px 0 14px; }  /* the last line of the dock, under the usage bars */
-.side .settings > summary { list-style:none; cursor:pointer; }
-.side .settings > summary::-webkit-details-marker { display:none; }
-.side .settings[open] > summary { background:var(--side-hover); color:#fff; }
-.side .settings .pop { position:absolute; left:0; right:0; bottom:calc(100% + 4px); background:var(--side-hover); border-radius:8px; padding:4px; display:flex; flex-direction:column; gap:1px; box-shadow:0 6px 20px rgba(0,0,0,.35); z-index:3; }
-.side .settings .pop .it:hover { background:var(--side); }
-.side .settings select { margin-left:auto; padding:2px 6px; font-size:13px; background:var(--side); color:var(--side-ink); border-color:var(--side-hover); }
+.side .settings { flex:none; margin:2px 0 14px; }  /* the last line of the dock, under the usage bars */
+.side .ws .new { border:0; cursor:pointer; font-family:inherit; }
 
 /* main column */
 .main { display:flex; flex-direction:column; min-width:0; min-height:0; position:relative; }
+.app > .main:only-child { grid-column:1 / -1; }  /* a page without the sidebar (first setup, login): the whole window, not the sidebar's column */
 .head { padding:12px 20px 0; border-bottom:1px solid var(--line); }
 .head .menu-btn { display:none; }
 .head .crumb { font-size:13px; color:var(--soft); min-height:4px; }
 .head .row1 { display:flex; align-items:center; gap:10px; }
 .head h1 { font-size:18px; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .head .count { color:var(--accent); font-size:18px; font-weight:800; }
+.head .close { margin-left:auto; padding:0 6px; font-size:22px; line-height:1; color:var(--soft); }
+.head .close:hover { color:var(--ink); }
+.tabs .right .set { border-left:1px solid var(--line); padding-left:10px; }
+.skillform label > input:only-child { margin-left:0; }  /* a field under its heading, with no words before it */
+.skillform .line.savebar { position:sticky; bottom:0; margin:16px 0 0; padding:10px 0; background:var(--bg); border-top:1px solid var(--line); }
 .tabs { display:flex; gap:20px; margin-top:8px; min-height:12px; }
 .tab { padding:4px 0 8px; font-size:14px; color:var(--soft); border-bottom:2px solid transparent; white-space:nowrap; }
 .tab.on { color:var(--ink); font-weight:700; border-color:var(--ink); }
@@ -158,11 +161,13 @@ label { font-size:13px; color:var(--mid); }
 .row { display:block; padding:10px 20px; border-bottom:1px solid var(--line); }
 .row:hover { background:var(--hover); }
 .row .t { display:flex; justify-content:space-between; gap:10px; }
-.row .t span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.row .t span:last-child { font-size:12px; color:var(--soft); white-space:nowrap; }
-.row.need .t span:first-child { font-weight:800; }
+.row .t > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row .t > span:last-child { font-size:12px; color:var(--soft); white-space:nowrap; }
+.at { flex:none; margin-left:6px; font-size:12px; font-weight:400; color:var(--soft); }
+.row.need .t > span:first-child { font-weight:800; }
 .row .s { color:var(--soft); font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .row .st { font-size:12px; color:var(--soft); }
+.row mark { background:color-mix(in srgb,var(--accent) 22%,transparent); color:inherit; border-radius:3px; }  /* the words searched for */
 .row.need .st { color:var(--accent); font-weight:700; }
 .search.big { padding:12px 20px; border-bottom:1px solid var(--line); }
 .search.big input { width:100%; }
@@ -201,10 +206,10 @@ label { font-size:13px; color:var(--mid); }
 .box label { display:block; margin:4px 0; }
 
 /* what waits, and the input box under it */
-.working { font-size:13.5px; color:var(--mid); margin:0 22px; padding:4px 0 8px; }
+.working { font-size:13.5px; color:var(--mid); margin:0 20px; padding:4px 0 8px; }
 .working .who { min-width:0; }
 .working .agents { display:flex; gap:10px; overflow-x:auto; overscroll-behavior-x:contain; align-items:flex-start; padding-bottom:2px; }  /* one card per agent, side by side: the row scrolls sideways when they do not fit */
-.working .agent { flex:0 0 280px; width:280px; box-sizing:border-box; border:1px solid var(--line); border-radius:10px; padding:9px 12px; background:var(--bg); height:150px; overflow-y:auto; overscroll-behavior:contain; }
+.working .agent { flex:1 0 280px; min-width:0; box-sizing:border-box; border:1px solid var(--line); border-radius:10px; padding:9px 12px; background:var(--bg); height:150px; overflow-y:auto; overscroll-behavior:contain; }
 .working .agent .who { display:flex; align-items:center; flex-wrap:wrap; column-gap:5px; }
 .working .agent .who .el { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--soft); }
 .working .agent .st { flex:1 1 100%; color:var(--soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -215,6 +220,11 @@ label { font-size:13px; color:var(--mid); }
 .working .sum { white-space:pre-wrap; }  /* a summary is lines of "- ": kept as lines, as in the talk */
 .working .tail { display:flex; flex-direction:column-reverse; line-height:1.5; max-height:4.5em; overflow:hidden; }  /* the end of the text: at most 3 screen lines, whatever wraps */
 .working .wait { color:var(--soft); }
+/* with nothing between them (no question, no queued message) the cards stand on the input box, as wide as it */
+#working:has(+ #dock:empty) > .working:not(:has(> .who)) { padding-bottom:0; }
+#working:has(+ #dock:empty) > .working:not(:has(> .who)) .agents { padding-bottom:0; }
+#working:has(+ #dock:empty) > .working:not(:has(> .who)) .agent { border-radius:12px 12px 0 0; border-bottom:0; }
+#working:has(.agents):not(:has(.working > .who)) + #dock:empty ~ .composer { border-top-left-radius:0; border-top-right-radius:0; }
 .msg .tm .el, .msg .tm .el:not(:empty)::before { font-variant-numeric:tabular-nums; }
 .msg .tm .el:not(:empty)::before { content:" · "; }
 .pulse { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--accent); margin-right:8px; animation:pulse 1.2s ease-in-out infinite; }
@@ -235,6 +245,7 @@ label { font-size:13px; color:var(--mid); }
 .opt:has(input:checked) { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:700; }
 .opt:has(input:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
 .send-picks { justify-content:flex-end; }
+.pick:disabled { background:var(--line); border-color:var(--line); color:var(--soft); opacity:1; }
 .q .x, .pane .x { border:0; background:none; color:var(--soft); padding:0 6px; font-size:18px; line-height:1; cursor:pointer; }
 .q .x:hover, .pane .x:hover { color:var(--ink); }
 .composer { margin:0 20px 18px; border:1px solid var(--field); border-radius:12px; padding:10px 12px 8px; background:var(--bg); }
@@ -273,6 +284,10 @@ label { font-size:13px; color:var(--mid); }
 #thread:has(.msg.live) ~ .composer:has(textarea:placeholder-shown) .stop { display:inline-block; }
 .send, .stop { width:32px; height:28px; border:0; border-radius:7px; background:var(--accent); color:#fff; font-weight:800; }
 .stop { background:#C0392B; }
+.composer .send .cutin { display:none; }  /* while agents work the arrow says what it does: it interrupts them */
+#working:has(.pulse) ~ .composer .send, #thread:has(.msg.live) ~ .composer .send { width:auto; padding:0 12px; font-size:13px; white-space:nowrap; flex:none; }
+#working:has(.pulse) ~ .composer .send .up, #thread:has(.msg.live) ~ .composer .send .up { display:none; }
+#working:has(.pulse) ~ .composer .send .cutin, #thread:has(.msg.live) ~ .composer .send .cutin { display:inline; }
 .files { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; margin-top:6px; }
 a.file:hover { border-color:var(--accent); color:var(--ink); }
 .file .meta { font-size:12px; color:var(--soft); white-space:nowrap; }
@@ -378,6 +393,7 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .main { --chat-w:820px; }
   .msgs > * { margin-left:max(0px, calc((100% - var(--chat-w)) / 2)); margin-right:max(0px, calc((100% - var(--chat-w)) / 2)); }
   #working > .working, #dock > .dock, .main > .composer, .main > .hint.readonly { margin-left:max(20px, calc((100% - var(--chat-w)) / 2)); margin-right:max(20px, calc((100% - var(--chat-w)) / 2)); }
+  .app > .main:only-child .pad { width:100%; max-width:var(--chat-w); margin:0 auto; }
 }
 
 @media (max-width:900px) {
@@ -413,10 +429,10 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .msg { padding:7px 14px; }
   .dock, .composer { margin-left:10px; margin-right:10px; }
   .composer { margin-bottom:calc(10px + env(safe-area-inset-bottom)); }
-  .composer textarea, input:not([type]), input[type=text], select, .side .settings select { font-size:16px; }  /* under 16px iOS zooms in on focus */
-  .working { margin:0 12px; }
+  .composer textarea, input:not([type]), input[type=text], select { font-size:16px; }  /* under 16px iOS zooms in on focus */
+  .working { margin:0 10px; }
   #working:has(~ #dock .dock) .working { display:none; }  /* a question waits: the cards give way to it (the clock is counted from the start, so it is right when they return) */
-  .dock { max-height:calc(var(--app-h, 100dvh) * .14); }  /* the questions scroll in their own box: the talk keeps over half the screen */
+  .dock { max-height:calc(var(--app-h, 100dvh) * .21); }  /* the questions scroll in their own box: the talk keeps over half the screen */
   .composer textarea { max-height:calc(var(--app-h, 100dvh) * .2); }
   .q { flex-wrap:wrap; }
   .q .t { flex:1 1 0; min-width:0; order:-2; margin:0; }
@@ -429,6 +445,9 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .q .x, .pane .x { min-width:44px; min-height:44px; }
   .composer .bar .btn.txt:not([hidden]), .composer .bar label { min-height:44px; display:inline-flex; align-items:center; gap:6px; }
   .composer .bar input[type=checkbox] { margin:0; }
+  .composer:has(.send .cutin) .bar { gap:0; }  /* two worded buttons share the line with the rest: no room is spent between them */
+  .composer .bar .btn { white-space:nowrap; }
+  .composer .bar .cut, .composer .bar label { padding-left:6px; padding-right:6px; }
   .send, .stop { width:44px; height:44px; border-radius:10px; font-size:18px; }
   .box { margin-left:14px; margin-right:14px; }
   .flow-wide { display:none; }

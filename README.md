@@ -54,18 +54,19 @@ After any of them the `agent-dashboard` command is on your `PATH` and the dashbo
 
 1. creates an account named `agent-dashboard` that has no password and no admin rights
 2. installs the program in `/opt/agent-dashboard`, owned by root, so the agents can run it but cannot change it
-3. installs Claude Code for the account if it has none (it asks first)
+3. installs Claude Code and Antigravity CLI (`agy`) for the account if it has none (it asks first, one at a time)
 4. registers a system service that runs as that account and starts it
-5. opens Claude Code once so you can type `/login`
-6. asks you to set the dashboard password. Until one is set, every account on the machine can open the dashboard
+5. runs `claude auth login` so you can sign Claude Code in
+6. marks the account's home as trusted in `agy`'s settings, then opens `agy` so you can sign in; it is closed by itself once the sign-in is saved (or after 10 minutes)
+7. asks you to set the dashboard password. Until one is set, every account on the machine can open the dashboard
 
 | Option | Meaning |
 |---|---|
 | `--user NAME` | Use another account name. An existing account that can become root (admin groups, sudoers entries, uid 0) is refused |
 | `--port N` | Port to listen on (default 8787) |
 | `--host ADDR` | Address to listen on, repeatable. Needs a dashboard password |
-| `--yes` | Install Claude Code without asking |
-| `--no-login` | Skip the Claude Code login and the password prompt at the end |
+| `--yes` | Install Claude Code and Antigravity CLI (`agy`) without asking |
+| `--no-login` | Skip the Claude Code and `agy` logins and the password prompt at the end |
 
 The installer stops before changing anything if `/opt` or a folder above it is writable by other accounts, because they could then replace the program.
 
@@ -185,6 +186,13 @@ for t in install auth setup service i18n bot web; do python tests/test_$t.py; do
 ```
 
 `tests/test_app_browser.py` drives a real browser and needs `playwright` with Chromium. The tests use a fake `claude`, so they make no model calls.
+
+`sh tests/vm_system_install.sh` runs the system install of this checkout over SSH in a throwaway VM. Run it without `sudo`, from an account that can use `sudo`. It needs `multipass`, and you answer the install's questions and log in.
+If your account cannot read the checkout (it is in another account's home), copy it first and run the script in the copy:
+
+```bash
+mkdir -p ~/agent-dashboard-vmtest && sudo tar -C /home/alice/agent-dashboard --exclude=.venv --exclude=.claude --exclude=./tests/run -cf - . | tar -C ~/agent-dashboard-vmtest -xf -
+```
 
 </details>
 

@@ -67,6 +67,61 @@ class Server:
         return self.proc.communicate()[0]
 
 
+def late_tailscale(tmp, data, env):
+    """At boot the dashboard can start before tailscaled has an address: it has to pick the address up later."""
+    try:
+        with socket.socket() as s:
+            s.bind(("127.0.0.2", 0))  # stands in for the Tailscale address; macOS has no such loopback address
+    except OSError:
+        return
+    if os.name == "nt":
+        return  # the stand-in for the tailscale command is a shell script
+    bin_dir, up = tmp / "bin", tmp / "tailscale-up"
+    bin_dir.mkdir()
+    status = json.dumps({"Self": {"DNSName": "box.tail0000.ts.net."}})
+    (bin_dir / "tailscale").write_text(f"#!/bin/sh\n[ -f '{up}' ] || exit 1\nif [ \"$1\" = ip ]; then echo 127.0.0.2; else echo '{status}'; fi\n")
+    (bin_dir / "tailscale").chmod(0o755)
+    env = {**env, "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}"}
+    (data / "config.yaml").write_text("tailscale_retry_sec: 0.2\n")
+
+    def named(port):
+        try:
+            conn = http.client.HTTPConnection("127.0.0.2", port, timeout=2)
+            conn.request("GET", "/", headers={"Host": f"box.tail0000.ts.net:{port}"})
+            return conn.getresponse().status
+        except OSError:
+            return None
+
+    server = Server(env)
+    try:
+        started = server.wait()
+        check("without a Tailscale address at start, 127.0.0.1 is served at once", started and named(server.port) is None)
+        up.touch()
+        answer = None
+        for _ in range(50):
+            answer = named(server.port)
+            if answer:
+                break
+            time.sleep(0.2)
+        check("an address that appears later is served, under the tailnet name, behind the login", answer == 303)
+        check("127.0.0.1 keeps working after the late address", request(server.port, "GET", "/")[0] == 303)
+    finally:
+        out = server.stop()
+    check("the late address is written to the log", f"http://127.0.0.2:{server.port}" in out)
+
+    up.unlink()
+    (data / "config.yaml").write_text("tailscale_retry_sec: 0.1\ntailscale_wait_sec: 0.5\n")
+    server = Server(env)
+    try:
+        started = server.wait()
+        time.sleep(1.5)
+        check("with no address at all the wait ends and 127.0.0.1 stays", started and request(server.port, "GET", "/")[0] == 303)
+    finally:
+        out = server.stop()
+    check("the end of the wait is written to the log", "no Tailscale address after 0.5 s" in out)
+    (data / "config.yaml").unlink()
+
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="agent-dashboard-auth-")).resolve()  # as the code sees it: /private/var on macOS, long names on Windows
     data = tmp / "data"
@@ -185,6 +240,8 @@ print(results.count("wrong"), results.count("blocked"), auth.attempt("10.0.0.9",
         refused = subprocess.run([sys.executable, "-m", "agent_dashboard", "serve", "--port", str(free_port()), "--host", "0.0.0.0"], env=env, capture_output=True, text=True, timeout=30)
         check("H4: a damaged auth.json does not open other addresses either", refused.returncode != 0)
         (data / "auth.json").write_text(good)
+
+        late_tailscale(tmp, data, env)
 
         wide = Server(env, "--host", "0.0.0.0")
         try:

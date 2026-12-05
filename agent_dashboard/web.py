@@ -41,6 +41,8 @@ from . import store
 from .store import AGENTS, CFG, PKG, EFFORTS, LOG_DIR, STATE
 
 PORT = int(CFG.get("board_port", 8787))
+TAILSCALE_WAIT = float(CFG.get("tailscale_wait_sec", 120))  # how long a start without a Tailscale address keeps asking for one
+TAILSCALE_RETRY = float(CFG.get("tailscale_retry_sec", 3))
 MAX_BODY = 64 * 1024 * 1024  # bytes of one posted form, attachments included
 OPEN_BODY = 64 * 1024  # bytes of a form posted without a session: the login and the first setup
 CHUNK = 64 * 1024  # bytes read at a time from a body that is dropped
@@ -66,6 +68,33 @@ USAGE_EVERY = 300  # seconds between usage checks: each one starts a Claude Code
 async def refresh_usage():
     """Ask once, as /usage does, and keep the words for the corner of the sidebar."""
     pages.USAGE = await core.cmd_usage()
+
+
+STATUS = {}  # claude command -> (when, what setup.claude_status() said) once a login was seen: /settings opens with it at once
+STATUS_FRESH = 60  # seconds an answer is shown without asking again behind the page
+
+
+async def look_at_claude():
+    """Ask setup.claude_status() and keep the answer while it says logged in; anything else is asked again by the next page."""
+    command = tuple(store.claude_cmd())
+    status = await setup.claude_status()
+    if status["logged_in"] is True:
+        STATUS[command] = (time.time(), status)
+    else:
+        STATUS.pop(command, None)
+    return status
+
+
+def claude_status():
+    """The status for a settings page: the kept answer at once (renewed behind the page when old), else asked now."""
+    kept = STATUS.get(tuple(store.claude_cmd()))
+    if not kept:
+        return on_loop(look_at_claude(), setup.VERSION_TIMEOUT + setup.LOGIN_TIMEOUT + 5)
+    when, status = kept
+    if time.time() - when >= STATUS_FRESH:
+        STATUS[tuple(store.claude_cmd())] = (time.time(), status)  # one asker at a time
+        asyncio.run_coroutine_threadsafe(look_at_claude(), LOOP)
+    return status
 
 
 async def watch_usage():
@@ -178,7 +207,8 @@ class Handler(BaseHTTPRequestHandler):
         first = urlsplit(self.path).path == "/setup"
         if first and store.SETUP_DONE:
             return self.send(303, "", location="/settings") if fields is None else self.send(403, "forbidden")
-        status = on_loop(setup.claude_status(), setup.VERSION_TIMEOUT + setup.LOGIN_TIMEOUT + 5)
+        status = claude_status()
+        pages.SLACK_IMPORT = slack_import.available()
         side = "" if first else pages.side(self.threads(), engine.topics())  # the form in the right-hand pane, the sidebar to go elsewhere
         if fields is None:
             return self.send(200, setup_pages.render(status, first, side=side))
@@ -186,12 +216,14 @@ class Handler(BaseHTTPRequestHandler):
         if errors:
             return self.send(400, setup_pages.render(status, first, errors, fields, side))
         signed = setup.save(fields, first)
+        STATUS.clear()
         session = auth.cookie(auth.new_session(), secure=self.public) if signed else None
         return self.send(303, "", location="/" if first else "/settings", cookie=session)
 
     def roles_page(self, fields=None):
         """/roles: the agents and their form. POST /roles saves one; POST /roles/<name>/delete removes one."""
         path = unquote(urlsplit(self.path).path)
+        pages.SLACK_IMPORT = slack_import.available()
         if fields is None:
             editing = (parse_qs(urlsplit(self.path).query).get("edit") or [None])[0]
             return self.send(200, setup_pages.render_roles(editing if editing in AGENTS else None, side=pages.side(self.threads(), engine.topics())))
@@ -634,6 +666,25 @@ async def serve(addresses, port=PORT, names=(), public_port=None):
     return servers
 
 
+async def serve_late(servers, port):
+    """At boot Tailscale may not have its address yet: ask again for a while, and serve the address once it is there."""
+    deadline = time.monotonic() + TAILSCALE_WAIT
+    while time.monotonic() < deadline:
+        await asyncio.sleep(TAILSCALE_RETRY)
+        addresses, names, _ = await asyncio.to_thread(addresses_to_serve, ())
+        for address in addresses[1:]:  # the first is 127.0.0.1, served from the start
+            try:
+                server = Server((address, port), Handler)
+            except OSError:  # reported by Tailscale, not yet on the interface
+                continue
+            Handler.hosts = {*Handler.hosts, address, *names}
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            servers.append(server)
+            print(f"web also on http://{address}:{port}", flush=True)
+            return
+    print(f"no Tailscale address after {TAILSCALE_WAIT:g} s: restart to try again", flush=True)
+
+
 def watched():
     """The sessions for the push watcher: as the pages see them, with the ids of the cards that wait for a click."""
     cards = {}
@@ -662,9 +713,12 @@ def addresses_to_serve(hosts):
 async def main(port=PORT, hosts=()):
     addresses, names, note = addresses_to_serve(hosts)
     push.ensure_keys()
-    await serve(addresses, port=port, names=names)
+    servers = await serve(addresses, port=port, names=names)
+    if not hosts and len(addresses) == 1 and auth.required():
+        asyncio.create_task(serve_late(servers, port))
     asyncio.create_task(push.watch(watched, lambda: set(engine.G["imported"])))
     asyncio.create_task(watch_usage())
+    asyncio.create_task(look_at_claude())  # so the first look at /settings does not wait for it
     print("web on " + " and ".join(f"http://{a}:{port}" for a in addresses) + (f" {note}" if note else ""), flush=True)
     print(f"public door for {access.HOST} on 127.0.0.1:{access.PORT}, login required" if access.ready() else "public door closed (config.yaml: public)", flush=True)
     await asyncio.Event().wait()

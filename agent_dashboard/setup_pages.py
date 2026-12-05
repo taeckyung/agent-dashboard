@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from . import auth, push, store
 from .i18n import t
-from .pages import esc, page
+from .pages import browser_settings, esc, logout_form, page, settings_head
 
 NAMES = {"en": "영어", "ko": "한국어"}  # shown through t(): "English"/"Korean" on an English page
 
@@ -49,23 +49,25 @@ def render(status, first, errors=(), fields=None, side=""):
     bundle = one("bundle", language if language in store.BUNDLES else "en")
     replace = "" if first else f'<label class="line"><input type="checkbox" name="replace_roles" value="1"> {esc(t("지금 역할을 이 묶음으로 바꾸기 (지금 역할 파일은 agents/_deleted에 보관)"))}</label>'
     keys = t("알림 키 준비됨. 사이드바의 설정에서 알림을 켤 수 있음.") if push.ready() else t("알림 키를 만들지 못함 (pywebpush 없음).")
+    local = f'<h2>{esc(t("알림"))}</h2><p class="hint">{esc(keys)}</p>' if first else browser_settings(push.ready())
     title = t("처음 설정") if first else t("설정")
     form = (
         "".join(f'<p class="warn">{esc(e)}</p>' for e in errors)
-        + f'<form class="skillform" method="post" action="{"/setup" if first else "/settings"}"><h1>{esc(title)}</h1>'
+        + f'<form class="skillform" method="post" action="{"/setup" if first else "/settings"}">{f"<h1>{esc(title)}</h1>" if first else ""}'
         + claude_part(status)
         + f'<h2>{esc(t("작업 폴더"))}</h2><p class="hint">{esc(t("주제마다 따로 정할 수도 있음."))}</p>'
-        f'<label>{esc(t("작업 폴더"))} <input name="cwd" value="{esc(one("cwd", store.DEFAULT_CWD or ""))}"></label>'
+        f'<label><input name="cwd" aria-label="{esc(t("작업 폴더"))}" value="{esc(one("cwd", store.DEFAULT_CWD or ""))}"></label>'
         + password_part(first)
-        + f'<h2>{esc(t("언어"))}</h2><label>{esc(t("언어"))} <select name="language">{options(language, ("en", "ko"))}</select></label>'
+        + f'<h2>{esc(t("언어"))}</h2><label><select name="language" aria-label="{esc(t("언어"))}">{options(language, ("en", "ko"))}</select></label>'
         f'<h2>{esc(t("역할 묶음"))}</h2><p class="hint">{esc(t("나중에 역할 화면에서 고칠 수 있음."))}</p>'
-        f'<label>{esc(t("역할 묶음"))} <select name="bundle">{options(bundle, store.BUNDLES)}</select></label>{replace}'
-        f'<h2>{esc(t("알림"))}</h2><p class="hint">{esc(keys)}</p>'
-        f'<div class="line"><button class="btn pri">{esc(t("저장하고 시작") if first else t("저장"))}</button>'
-        + ("" if first else '<a class="btn" href="/">×</a>')
-        + "</div></form>"
+        f'<label><select name="bundle" aria-label="{esc(t("역할 묶음"))}">{options(bundle, store.BUNDLES)}</select></label>{replace}'
+        + local
+        + f'<div class="line savebar"><button class="btn pri">{esc(t("저장하고 시작") if first else t("저장"))}</button></div></form>'
+        + ("" if first else logout_form())
     )
-    return page(title, "main", [side, f'<div class="main"><div class="scroll"><div class="pad">{form}</div></div></div>'] if side else [f'<div class="main"><div class="scroll"><div class="pad">{form}</div></div></div>'])
+    heading = "" if first else settings_head("/settings")
+    main = f'<div class="main">{heading}<div class="scroll"><div class="pad">{form}</div></div></div>'
+    return page(title, "main", [side, main] if side else [main])
 
 
 def render_roles(editing=None, errors=(), fields=None, side=""):
@@ -101,7 +103,7 @@ def render_roles(editing=None, errors=(), fields=None, side=""):
         f'<label>{esc(t("역할 설명 (첫 줄은 자동 배정에 쓰이는 한 줄 요약)"))}<textarea name="prompt" required rows="12">{esc(text)}</textarea></label>'
         f'<div class="line"><button class="btn pri">{esc(t("저장"))}</button>{cancel}</div></form>'
     )
-    main = f'<div class="main"><div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
+    main = f'<div class="main">{settings_head("/roles")}<div class="scroll">{rows}<div class="pad">{form}</div></div></div>'
     return page(t("역할"), "main", [side, main] if side else [main])
 
 

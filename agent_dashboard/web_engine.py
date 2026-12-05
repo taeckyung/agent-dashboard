@@ -8,6 +8,7 @@ approval socket, so the running Slack bot is not touched.
 import asyncio
 import contextvars
 import datetime as dt
+import hashlib
 import json
 import re
 import shutil
@@ -250,6 +251,28 @@ def hidden(path):
     return any(part.startswith(".") and part != ".claude" for part in parts)
 
 
+def versioned(files):
+    """files with a version number on the ones whose path was offered with different content more than once."""
+    seen = {}
+    for info in files:
+        seen[info["source"]] = seen.get(info["source"], 0) + 1
+        info["version"] = seen[info["source"]]
+    return [{**info, "version": info["version"] if seen[info["source"]] > 1 else 0} for info in files]
+
+
+def versions_dir(thread):
+    return BASE / "versions" / re.sub(r"[^\w.-]", "_", thread)
+
+
+def snapshot(thread, path, digest):
+    """A copy of the file as it is now, under the data folder by thread and content hash, with the file's own name."""
+    copy = versions_dir(thread) / digest / path.name
+    if not copy.is_file():
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, copy)
+    return copy
+
+
 def offer(thread, file, agent, entry, roots=None):
     """Register a file of a session so the pages can show it. Returns False when it is refused.
 
@@ -264,11 +287,14 @@ def offer(thread, file, agent, entry, roots=None):
     if not path.is_file() or not inside or hidden(path) or SECRET_RE.search(path.name) or own:
         return False
     files = G["files"].setdefault(thread, [])
-    known = next((item for item in files if isinstance(item, dict) and item["path"] == str(path)), None)
-    if known:  # written again: one button, under the latest message that touched it
-        known.update(entry=entry, agent=agent)
-    else:
-        files.append({"path": str(path), "entry": entry, "agent": agent})
+    digest, snap = hashlib.sha256(path.read_bytes()).hexdigest()[:16], None
+    latest = next((item for item in reversed(files) if isinstance(item, dict) and item["path"] == str(path)), None)
+    if latest and latest.get("sha") == digest:  # same content written again: one button, under the latest message that touched it
+        latest.update(entry=entry, agent=agent)
+    elif latest and latest["entry"] is None and latest["agent"] == agent:  # rewritten inside the turn that made it: one version
+        latest.update(sha=digest, snap=str(snapshot(thread, path, digest)))
+    else:  # new content under the same name: a version of its own, so the messages before it keep what they came with
+        files.append({"path": str(path), "entry": entry, "agent": agent, "sha": digest, "snap": str(snapshot(thread, path, digest))})
     save_state()
     return True
 
@@ -792,6 +818,7 @@ async def delete_topic(name):
     for thread in [key for key, topic in G["threads"].items() if topic == name]:
         del G["threads"][thread]
         G["files"].pop(thread, None)
+        shutil.rmtree(versions_dir(thread), ignore_errors=True)
         G["digests"].pop(thread, None)
     STATE["channels"].pop(name, None)
     STATE["cwd"].pop(name, None)
@@ -806,7 +833,7 @@ def view(thread):
     sessions = [key.split("|", 1)[1] for key in list(STATE["sessions"]) if key.startswith(f"{thread}|")]
     return {
         "live": dict(LIVE.get(thread, {})), "status": {agent: line for (t, agent), line in list(STATUS.items()) if t == thread}, "since": {agent: at for (t, agent), at in list(SINCE.items()) if t == thread}, "summary": {agent: text for (t, agent), text in list(summary.SUMMARY.items()) if t == thread}, "queued": list(QUEUED.get(thread, [])) + list(LATER.get(thread, [])), "compacting": COMPACTING.get(thread), "answering": list(ANSWERING.get(thread, [])), "replying": [agent for (t, agent) in list(REPLYING) if t == thread], "cards": cards,
-        "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": [artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))], "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
+        "imported": thread in G.get("imported", {}), "notes": list(NOTES.get(thread, [])), "btw": [dict(item) for item in BTW.get(thread, [])], "files": versioned([artifacts.describe(n, item) for n, item in enumerate(list(G["files"].get(thread, [])))]), "options": dict(STATE["overrides"].get(thread, {})), "sessions": sessions,
     }
 
 

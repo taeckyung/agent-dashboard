@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent
@@ -31,7 +32,11 @@ case "$name" in
     if [ "$1" = "-gn" ]; then echo "${FAKE_GROUP:-agent-dashboard}"; exit 0; fi
     ;;
   sudo)
+    case "$*" in *antigravity-oauth-token*) [ -z "$FAKE_AGY" ] && exit 0; shift 3; HOME="$FAKE_HOME" exec "$1" "$2" "$3" "$4" "$FAKE_AGY" "${FAKE_WAIT:-$6}";; esac  # run for real, with a stand-in agy
+    case "$*" in *trustedWorkspaces*) [ -z "$FAKE_HOME" ] && exit 0; shift 3; HOME="$FAKE_HOME" exec "$@";; esac  # run for real, in a stand-in home
     case "$*" in *"command -v claude"*) [ -n "$FAKE_NO_CLAUDE" ] && exit 1; exit 0;; esac
+    case "$*" in *"command -v agy"*) [ -n "$FAKE_NO_AGY" ] && exit 1; exit 0;; esac
+    case "$*" in *"claude auth status"*) [ -n "$FAKE_CLAUDE_LOGGED_OUT" ] && { echo '{"loggedIn": false}'; exit 1; }; echo '{"loggedIn": true, "email": "alice@example.com"}'; exit 0;; esac
     if [ "$1" = "-l" ]; then
       [ -n "$FAKE_SUDO_BROKEN" ] && exit 1
       if [ -n "$FAKE_SUDOERS" ]; then
@@ -142,6 +147,101 @@ def main():
         check("with no terminal to answer, the Claude Code install is skipped, not an error", done8.returncode == 0 and not any("claude.ai/install.sh" in c for c in calls8))
         done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", stdin="n\n", extra_env={"FAKE_NO_CLAUDE": "1"})
         check("without --yes the Claude Code install is asked first, and a no skips it", "Claude Code" in done.stdout and not any("claude.ai/install.sh" in c for c in calls) and done.returncode == 0)
+
+        agy_install = "antigravity.google/cli/install.sh"
+        installs = lambda calls: any(agy_install in c for c in calls)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        check("agy: when the account has it already, nothing is asked or installed", done.returncode == 0 and index(calls, "sudo -u agent-dashboard -H bash -lc command -v agy") >= 0 and not installs(calls) and "Antigravity CLI is not installed" not in done.stdout)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", stdin="y\n", extra_env={"FAKE_NO_AGY": "1"})
+        check("agy: when missing, a yes installs it as the account with the official installer", done.returncode == 0 and "Antigravity CLI is not installed" in done.stdout and any(c.startswith("sudo -u agent-dashboard -H bash -lc curl") and agy_install in c for c in calls))
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", stdin="n\n", extra_env={"FAKE_NO_AGY": "1"})
+        check("agy: when missing, a no skips it and says how to install it later", done.returncode == 0 and not installs(calls) and "Install it later" in done.stdout and agy_install in done.stdout)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", stdin=None, extra_env={"FAKE_NO_AGY": "1"})
+        check("agy: with no terminal to answer, the install is skipped, not an error", done.returncode == 0 and "Antigravity CLI is not installed" in done.stdout and not installs(calls))
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux", "--yes", extra_env={"FAKE_NO_AGY": "1"})
+        check("agy: --yes installs it without asking", done.returncode == 0 and installs(calls) and "[y/N]" not in done.stdout)
+        check("agy: --no-login opens no agy login", not any(c.startswith("sudo -u agent-dashboard -i ") or "antigravity-oauth-token" in c for c in calls))
+
+        with_login = tuple(a for a in base if a != "--no-login") + ("--platform", "linux")
+        claude_login = "sudo -u agent-dashboard -i /home/agent-dashboard/.local/bin/claude auth login"
+        claude_status = "sudo -u agent-dashboard -i /home/agent-dashboard/.local/bin/claude auth status"
+        retry = "Log in later with: sudo -u agent-dashboard -i /home/agent-dashboard/.local/bin/claude auth login"
+        agy_at = lambda calls: next((i for i, c in enumerate(calls) if "antigravity-oauth-token" in c), -1)  # the agy login step
+        agy_later = "sudo -u agent-dashboard -i /home/agent-dashboard/.local/bin/agy"
+        password = "sudo -u agent-dashboard -H agent-dashboard password"
+        done, calls = run(tmp, bin_dir, venv, *with_login)
+        order = [index(calls, "systemctl restart agent-dashboard"), index(calls, claude_login), agy_at(calls), index(calls, password)]
+        check("login: service, Claude Code login, agy login, then the dashboard password, in that order", done.returncode == 0 and -1 not in order and order == sorted(order) and "Log Antigravity CLI in for agent-dashboard" in done.stdout)
+        check("login: Claude Code signs in with 'auth login', not in its chat screen, and the result is checked before agy", 0 <= index(calls, claude_login) < index(calls, claude_status) < agy_at(calls) and "sudo -u agent-dashboard -i /home/agent-dashboard/.local/bin/claude" not in calls and "/login" not in done.stdout)
+        check("login: a successful login gives no retry advice, and the account's details are not printed", retry not in done.stdout and "alice@example.com" not in done.stdout)
+        trusting = lambda calls: next((i for i, c in enumerate(calls) if "trustedWorkspaces" in c), -1)
+        check("trust: the account's home is trusted as the account, before agy's screen opens", 0 <= trusting(calls) < agy_at(calls) and any(c.startswith(f"sudo -u agent-dashboard -H {venv / 'bin' / 'python'} -I -c") for c in calls))
+        check("trust: agy's message then asks for the sign-in only: no trust answer, no /exit", "answer yes" not in done.stdout and "/exit" not in done.stdout)
+
+        def trust(name, before):
+            """A login install whose trust step really runs, on a stand-in home holding `before` as agy's settings."""
+            home = tmp / f"agyhome-{name}"
+            settings = home / ".gemini" / "antigravity-cli" / "settings.json"
+            home.mkdir()
+            if before is not None:
+                settings.parent.mkdir(parents=True)
+                settings.write_text(before)
+                settings.chmod(0o600)
+            done, _ = run(tmp, bin_dir, venv, *with_login, extra_env={"FAKE_HOME": str(home)})
+            return done, settings
+
+        trusted = "/home/agent-dashboard"
+        done, settings = trust("none", None)
+        check("trust: with no settings file, one is made for the account alone, trusting its home", done.returncode == 0 and settings.exists() and json.loads(settings.read_text()) == {"trustedWorkspaces": [trusted]} and settings.stat().st_mode & 0o777 == 0o600)
+        done, settings = trust("other", '{"model": "x", "trustedWorkspaces": ["/srv/work"]}')
+        check("trust: other keys and folders are kept, the home is added", done.returncode == 0 and json.loads(settings.read_text()) == {"model": "x", "trustedWorkspaces": ["/srv/work", trusted]} and settings.stat().st_mode & 0o777 == 0o600)
+        already = '{"trustedWorkspaces":["/home/agent-dashboard"]}'
+        done, settings = trust("already", already)
+        check("trust: a home trusted already leaves the file as it is", done.returncode == 0 and settings.read_text() == already and "answer yes" not in done.stdout)
+        for name, broken in (("json", "{not json"), ("shape", '{"trustedWorkspaces": "/srv/work"}'), ("list", "[1]")):
+            done, settings = trust(name, broken)
+            check(f"trust: settings that cannot be read safely ({name}) are not overwritten; the person is told to answer yes", done.returncode == 0 and settings.read_text() == broken and "answer yes" in done.stdout and "Traceback" not in done.stdout + done.stderr)
+        done, calls = run(tmp, bin_dir, venv, *with_login, stdin="n\n", extra_env={"FAKE_NO_AGY": "1"})
+        check("trust: nothing is written when there is no agy", done.returncode == 0 and trusting(calls) == -1)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        check("trust: nothing is written with --no-login", done.returncode == 0 and trusting(calls) == -1)
+
+        fake_agy = tmp / "fake-agy"  # stands in for agy's screen: it stays open until closed, unless told to quit
+        fake_agy.write_text('#!/bin/sh\npwd > "$HOME/agy.cwd"\nmkdir -p "$HOME/.gemini/antigravity-cli"\n[ -n "$FAKE_SIGNS_IN" ] && echo token > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"\n[ -n "$FAKE_QUITS" ] && exit 0\nexec sleep 50\n')
+        fake_agy.chmod(0o755)
+        not_in = f"Antigravity CLI is not logged in for agent-dashboard. Log in later with: {agy_later}"
+
+        def sign_in(name, token=None, **env):
+            """A login install whose agy step really runs, with the stand-in agy in a stand-in home."""
+            home = tmp / f"agylogin-{name}"
+            home.mkdir()
+            if token:
+                (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+                (home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text(token)
+            began = time.monotonic()
+            done, calls = run(tmp, bin_dir, venv, *with_login, extra_env={"FAKE_HOME": str(home), "FAKE_AGY": str(fake_agy), **env})
+            return done, calls, home, time.monotonic() - began
+
+        done, calls, home, took = sign_in("ok", FAKE_SIGNS_IN="1")
+        check("agy login: once the token file appears, agy is closed and the install goes on by itself", done.returncode == 0 and took < 40 and not_in not in done.stdout and index(calls, password) > agy_at(calls) >= 0)
+        check("agy login: agy opens in the account's home, the trusted folder", (home / "agy.cwd").exists() and (home / "agy.cwd").read_text().strip() == str(home))
+        done, calls, home, took = sign_in("never", FAKE_WAIT="2")
+        check("agy login: with no token in time, agy is closed, the person is told how to log in later, and the install goes on", done.returncode == 0 and took < 40 and not_in in done.stdout and index(calls, password) >= 0)
+        done, calls, home, took = sign_in("quit", FAKE_QUITS="1")
+        check("agy login: agy left without signing in gets the same advice", done.returncode == 0 and took < 40 and not_in in done.stdout and index(calls, password) >= 0)
+        done, calls, home, took = sign_in("already", token="token")
+        check("agy login: an account signed in already is not asked again", done.returncode == 0 and not (home / "agy.cwd").exists() and "signed in already" in done.stdout and not_in not in done.stdout)
+        done, calls = run(tmp, bin_dir, venv, *with_login, extra_env={"FAKE_CLAUDE_LOGGED_OUT": "1"})
+        check("login: a failed Claude Code login says how to log in later, and the install goes on", done.returncode == 0 and retry in done.stdout and agy_at(calls) >= 0 and index(calls, password) >= 0)
+        done, calls = run(tmp, bin_dir, venv, *base, "--platform", "linux")
+        check("login: --no-login neither logs in nor asks for the status", not any(" auth " in c for c in calls))
+        done, calls = run(tmp, bin_dir, venv, *with_login, stdin="y\ny\n", extra_env={"FAKE_NO_CLAUDE": "1", "FAKE_NO_AGY": "1"})
+        order = [next((i for i, c in enumerate(calls) if mark in c), -1) for mark in ("claude.ai/install.sh", agy_install, "-i /home/agent-dashboard/.local/bin/claude", "antigravity-oauth-token")]
+        check("login: both installs come first (Claude Code, then agy), then both logins", done.returncode == 0 and -1 not in order and order == sorted(order))
+        done, calls = run(tmp, bin_dir, venv, *with_login, stdin="n\n", extra_env={"FAKE_NO_AGY": "1"})
+        check("login: a declined agy gets no login; Claude Code's still opens", done.returncode == 0 and agy_at(calls) == -1 and index(calls, claude_login) >= 0)
+        done, calls = run(tmp, bin_dir, venv, *with_login, stdin="n\n", extra_env={"FAKE_NO_CLAUDE": "1"})
+        check("login: agy's opens even when Claude Code was declined", done.returncode == 0 and index(calls, claude_login) == -1 and agy_at(calls) >= 0)
 
         done, calls = run(tmp, bin_dir, venv, *base, "--platform", "darwin", "--yes")
         check("macOS: the install succeeds", done.returncode == 0)

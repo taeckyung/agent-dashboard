@@ -1,7 +1,7 @@
 """sudo agent-dashboard service install --system: run the dashboard as a dedicated account without privileges.
 
 install.sh puts the program in a venv owned by root (/opt/agent-dashboard/venv) and calls this from it. This then makes
-the account (no password, in no group that gives root), installs Claude Code for it, makes a data folder only it can
+the account (no password, in no group that gives root), installs Claude Code and Antigravity CLI (agy) for it, makes a data folder only it can
 read, and a system service (systemd unit or LaunchDaemon) that runs the root-owned program as that account. The account
 cannot change the program it runs, so root may run the same program (agent-dashboard update) without risk.
 Standard library only, and no import of store: run as root, nothing may land in root's own home.
@@ -20,6 +20,59 @@ LABEL = "dev.agent-dashboard"
 # An account in any of these can become root (sudo, or a daemon or device that gives root): refused.
 ADMIN_GROUPS = {"sudo", "wheel", "admin", "root", "docker", "lxd", "libvirt", "disk"}
 CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash"  # Claude Code's own installer, run as the account
+AGY_INSTALL = "curl -fsSL https://antigravity.google/cli/install.sh | bash"  # Antigravity CLI's own installer: ~/.local/bin/agy
+# Run by the account (argv[1]: the folder to trust). agy asks about a folder missing from trustedWorkspaces, and a yes
+# there goes on into its chat. Settings that are not what is expected are left alone (non-zero exit).
+AGY_TRUST = """import json, sys
+from pathlib import Path
+path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+try:
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+except ValueError:
+    data = None
+folders = data.get("trustedWorkspaces", []) if isinstance(data, dict) else None
+if not isinstance(folders, list):
+    sys.exit(f"{path} is not what was expected: left as it is")
+if sys.argv[1] not in folders:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps({**data, "trustedWorkspaces": [*folders, sys.argv[1]]}, indent=2, ensure_ascii=False), encoding="utf-8")
+    if path.exists():
+        tmp.chmod(path.stat().st_mode & 0o777)
+    tmp.replace(path)
+"""
+
+
+AGY_LOGIN_WAIT = 600  # seconds to sign in before agy's screen is closed anyway
+# Run by the account (argv: agy, seconds to wait). agy has no login-only command (its headless mode never starts a
+# sign-in), so its screen opens and is closed once the token file is there. Exit 0: signed in.
+AGY_LOGIN = r"""import os, subprocess, sys, time
+from pathlib import Path
+token = Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+signed_in = lambda: token.is_file() and token.stat().st_size > 0
+if signed_in():
+    print("Antigravity CLI is signed in already.")
+    sys.exit(0)
+os.chdir(Path.home())
+screen = subprocess.Popen([sys.argv[1]])
+deadline = time.monotonic() + float(sys.argv[2])
+while screen.poll() is None and not signed_in() and time.monotonic() < deadline:
+    time.sleep(0.5)
+if screen.poll() is None:
+    if signed_in():
+        time.sleep(3)  # let agy finish writing what goes with the sign-in
+    screen.terminate()
+    try:
+        screen.wait(10)
+    except subprocess.TimeoutExpired:
+        screen.kill()
+        screen.wait()
+    if sys.stdin.isatty():  # a closed screen cannot put the terminal back itself
+        subprocess.run(["stty", "sane"])
+        print("\033[<u\033[?1000l\033[?1006l\033[?2004l\033[?1049l\033[?25h", flush=True)
+sys.exit(0 if signed_in() else 1)
+"""
 
 
 class Refused(SystemExit):
@@ -140,6 +193,35 @@ def ensure_claude(user, yes, where):
     return True
 
 
+def ensure_agy(user, yes, where):
+    found = as_user(user, "bash", "-lc", f"command -v agy || test -x {where['local_bin'] / 'agy'}", check=False, capture=True).returncode == 0
+    if found:
+        return True
+    print(f"Antigravity CLI is not installed for {user}.", flush=True)
+    if not yes:
+        try:
+            answer = input(f"Install it now for {user} with its official installer? [y/N] ").strip().lower()
+        except EOFError:  # no terminal to answer from: the safe answer
+            answer = ""
+        if answer not in ("y", "yes"):
+            print(f"Skipped. Install it later as {user}: sudo -u {user} -H bash -lc '{AGY_INSTALL}'")
+            return False
+    as_user(user, "bash", "-lc", AGY_INSTALL)
+    return True
+
+
+def python_as_user(user, where, what, script, *args):
+    """One of the scripts above, run by the account with root's python: described, not shown in full."""
+    cmd = ["sudo", "-u", user, "-H", str(where["venv"] / "bin" / "python"), "-I", "-c"]
+    print(f"$ {' '.join(cmd)} <{what}>", flush=True)
+    return subprocess.run([*cmd, script, *args], check=False).returncode == 0
+
+
+def trust_home_for_agy(user, where):
+    """True when agy's login screen, which opens in the account's home, will not ask whether to trust it."""
+    return python_as_user(user, where, "trust the home folder in agy's settings", AGY_TRUST, str(where["home"]))
+
+
 def systemd_unit(user, group, where, cmd):
     q = lambda value: '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     path = f"{where['local_bin']}:{where['venv'] / 'bin'}:/usr/local/bin:/usr/bin:/bin"
@@ -219,14 +301,24 @@ def install(system, user=NAME, port=None, hosts=(), yes=False, login=True, root=
         create_account(user, system, where["home"])
     group = group_of(user, system, created)
     have_claude = ensure_claude(user, yes, where)
+    have_agy = ensure_agy(user, yes, where)
     as_user(user, "install", "-d", "-m", "0700", str(where["data"]))  # made by the account itself: no root write in its home
     cmd = [str(where["bin"]), "serve", *(["--port", str(port)] if port else []), *(a for h in hosts for a in ("--host", h))]
     path = unit_file(system, Path(root or "/"))
     write_root_file(path, launch_daemon(user, where, cmd) if system == "darwin" else systemd_unit(user, group, where, cmd))
     start_service(system, path)
     if login and have_claude:
-        print(f"\nLog Claude Code in for {user}: in the prompt that opens, type /login, then /exit.", flush=True)
-        sh(["sudo", "-u", user, "-i", str(where["local_bin"] / "claude")], check=False)
+        print(f"\nLog Claude Code in for {user}: sign in with the URL it shows.", flush=True)
+        claude = ["sudo", "-u", user, "-i", str(where["local_bin"] / "claude"), "auth"]
+        sh([*claude, "login"], check=False)
+        if sh([*claude, "status"], check=False, capture=True).returncode != 0:  # captured: it names the account
+            print(f"Claude Code is not logged in for {user}. Log in later with: {' '.join([*claude, 'login'])}")
+    if login and have_agy:
+        ask = "" if trust_home_for_agy(user, where) else " If it asks whether to trust the folder, answer yes."
+        print(f"\nLog Antigravity CLI in for {user}: in the screen that opens, pick a login method and sign in in a browser (open the URL it prints).{ask} The screen closes by itself once you are signed in.", flush=True)
+        agy = str(where["local_bin"] / "agy")
+        if not python_as_user(user, where, "agy's sign-in, closed when it is done", AGY_LOGIN, agy, str(AGY_LOGIN_WAIT)):
+            print(f"Antigravity CLI is not logged in for {user}. Log in later with: sudo -u {user} -i {agy}")
     url = f"http://127.0.0.1:{port or 8787}"
     password = ["sudo", "-u", user, "-H", NAME, "password"]
     print(f"\nagent-dashboard runs as {user}: open {url}")

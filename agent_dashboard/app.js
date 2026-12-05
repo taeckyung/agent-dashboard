@@ -39,6 +39,14 @@
     setTimeout(() => box.remove(), ms);
   }
 
+  // The settings (their tabs and what opens from them) are one step in the history: back, and their ×, lead to the page looked at before them.
+  const inSettings = path => /^\/(settings|roles|skills|import)(\/|$)/.test(path);
+  function remember(url) {
+    if (!inSettings(new URL(url, location.href).pathname)) history.pushState({}, "", url);
+    else if (inSettings(location.pathname)) history.replaceState(history.state, "", url);
+    else history.pushState({ before: true }, "", url);
+  }
+
   // Put a fetched page in place of the current one, keeping the scroll of the columns.
   // keepTalk false: the talk goes to its bottom, as after the user's own message.
   function swap(html, url, push, keepTalk = true) {
@@ -68,7 +76,7 @@
       [...app.children].forEach(child => child !== fresh && pane.before(child));
     } else $(".app").replaceWith(app);
     if ($(".sidescroll")) $(".sidescroll").scrollTop = side;
-    if (push) history.pushState({}, "", url);
+    if (push) remember(url);
     init(talk);
     if (flow !== null && $("#flow")) $("#flow").scrollTop = flow;
     return true;
@@ -87,6 +95,7 @@
     const url = new URL(a.getAttribute("href") || "", location.href);  // by attribute: a link inside the flow picture is an SVG element
     if (url.origin !== location.origin || url.pathname.includes("/file/")) return;
     e.preventDefault();
+    if (a.matches(".head a.close") && history.state?.before) return history.back();  // without one, the settings were opened by their address: the link's own
     go(url.href);
   });
 
@@ -112,7 +121,8 @@
         $("textarea", form).value = "";
       }
       const sideQuestion = /^\s*\/btw(\s|$)/.test(data.get("text") || "");  // a side question takes the panel: its answer shows there
-      const keep = said && !sideQuestion && res.ok && new URL(res.url).pathname === location.pathname && new URLSearchParams(location.search).has("f");  // a file in the panel stays open: only its × closes it
+      const stopped = (e.submitter?.getAttribute("formaction") || "").endsWith("/stop");  // ■ stops the chat only: the panel stays as it was
+      const keep = (said || stopped) && !sideQuestion && res.ok && new URL(res.url).pathname === location.pathname && new URLSearchParams(location.search).has("f");  // a file in the panel stays open: only its × closes it
       const page = keep ? await (await fetch(location.href)).text() : html;
       if (!res.ok || !swap(page, keep ? location.href : res.url, !keep, !said)) toast(res.ok ? tr("swap_failed") : html.slice(0, 200));
     } catch { toast(tr("unreachable")); }
@@ -146,7 +156,7 @@
     have.forEach(node => node.remove());
     for (const id of ["dock", "working"]) {
       const node = document.getElementById(id);
-      if (node && node.innerHTML !== data[id]) id === "working" ? showWork(node, data[id]) : node.innerHTML = data[id];
+      if (node && asServed(node).innerHTML !== data[id]) id === "working" ? showWork(node, data[id]) : node.innerHTML = data[id];
     }
     const btw = document.getElementById("btwbody");  // the /btw panel: the answer fills it in place
     if (typeof data.btw === "string" && !btw !== !data.btw && !$(".pane:not(.btw)")) { go(location.href, false); return; }  // opened or shut elsewhere: draw the page again
@@ -160,7 +170,7 @@
     if (pill) { pill.textContent = data.status; pill.className = "pill" + (data.need ? " need" : ""); }
     const side = $(".side");
     const fresh = data.side && new DOMParser().parseFromString(data.side, "text/html").querySelector(".side");
-    if (side && fresh && !side.contains(document.activeElement) && !$("details.add[open], details.settings[open]") && asServed(side).outerHTML !== fresh.outerHTML) {
+    if (side && fresh && !side.contains(document.activeElement) && !$("details.add[open]") && asServed(side).outerHTML !== fresh.outerHTML) {
       const scroll = side.querySelector(".sidescroll")?.scrollTop || 0;
       side.replaceWith(fresh);
       fresh.querySelector(".sidescroll").scrollTop = scroll;
@@ -228,7 +238,7 @@
       try {
         const html = await (await fetch(location.href, { signal })).text();
         const main = new DOMParser().parseFromString(html, "text/html").querySelector(".app");
-        if (!signal.aborted && !hearing && !unsent() && main && main.innerHTML !== asServed($(".app")).innerHTML && !$("details.add[open], details.settings[open]")) {  // looked at again: the mic may have been pressed meanwhile
+        if (!signal.aborted && !hearing && !unsent() && main && main.innerHTML !== asServed($(".app")).innerHTML && !$("details.add[open]")) {  // looked at again: the mic may have been pressed meanwhile
           const open = !!$("details.older[open]");
           swap(html, location.href, false);
           if (open && $("details.older")) $("details.older").open = true;
@@ -495,6 +505,7 @@
     if (button && servedLabel !== null) { button.hidden = true; button.textContent = servedLabel; }
     copy.querySelectorAll(".mic").forEach(mic => { mic.hidden = true; mic.classList.remove("on"); });  // shown and lit here, never by the server
     copy.querySelectorAll(".micnote").forEach(note => note.remove());
+    copy.querySelectorAll(".pick").forEach(pick => { pick.disabled = true; });  // woken here by a picked answer
     copy.querySelectorAll(".tg").forEach(group => { setFold(group, group.dataset.shut === "1"); group.classList.toggle("all", group.dataset.all === "1"); });  // folded here, never by the server
     return copy;
   }
@@ -547,7 +558,13 @@
     finally { button.blur(); }  // a focused sidebar is never replaced: the live updates would stop
   });
 
-  // The colour theme: chosen in the sidebar's settings, kept in this browser, put on the root element so it outlives page swaps.
+  // The send button of the picked answers is off until one is picked.
+  document.addEventListener("change", e => {
+    const send = e.target.matches?.('input[type=radio][name^="pick|"]') && e.target.form?.querySelector(".pick");
+    if (send) send.disabled = false;
+  });
+
+  // The colour theme: chosen in the settings, kept in this browser, put on the root element so it outlives page swaps.
   const THEME = "theme";
   const setTheme = name => { if (name && name !== "light") document.documentElement.dataset.theme = name; else delete document.documentElement.dataset.theme; };
   setTheme(localStorage.getItem(THEME));
@@ -555,10 +572,6 @@
     const select = $("#theme");
     if (select) select.value = localStorage.getItem(THEME) || "light";
   }
-  // The settings close on a click outside them or on Escape: while open they hold the sidebar and the lists still.
-  const closeSettings = () => { const open = $("details.settings[open]"); if (open) open.open = false; };
-  document.addEventListener("click", e => { if (!e.target.closest?.("details.settings")) closeSettings(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape") closeSettings(); });
   document.addEventListener("change", e => {
     if (e.target.id !== "theme") return;
     localStorage.setItem(THEME, e.target.value);

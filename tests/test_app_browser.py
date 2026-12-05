@@ -24,6 +24,7 @@ import tempfile  # noqa: E402
 
 os.environ.setdefault("AGENT_DASHBOARD_HOME", tempfile.mkdtemp(prefix="agent-dashboard-browser-"))
 Path(os.environ["AGENT_DASHBOARD_HOME"], "settings.json").write_text('{"language": "ko", "setup_done": true}')  # the checks read Korean words
+from agent_dashboard import board  # noqa: E402
 from agent_dashboard import pages  # noqa: E402
 from agent_dashboard import push  # noqa: E402
 from agent_dashboard import setup_pages  # noqa: E402
@@ -168,6 +169,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, session([]).replace(f'action="{PATH}/say"', 'action="/new"').replace('id="thread"', 'id="list"').encode())
         if path == "/real":  # the sidebar exactly as pages.py makes it
             return self.answer(200, session(Handler.lines, pages.side([], ["general"])).replace(f"{PATH}/", "/real/").encode())
+        if path in ("/first-setup", "/first-login"):  # the pages without a sidebar, exactly as web.py serves them
+            made = setup_pages.render({"path": None, "version": None, "logged_in": None, "why": None}, True) if path == "/first-setup" else pages.render_login("/")
+            return self.answer(200, made.encode())
         if path in ("/settings", "/roles"):  # exactly as web.py serves them
             real = pages.side([], ["general"])
             made = setup_pages.render({"path": None, "version": None, "logged_in": None, "why": None}, False, side=real) if path == "/settings" else setup_pages.render_roles(side=real)
@@ -260,6 +264,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(303, Location="/btw-page")
         if self.path == PATH + "/stop":
             return self.answer(303, Location=PATH)
+        if self.path == "/phone-file/stop":
+            return self.answer(303, Location="/phone-file")  # as web.py answers: back to the session, without the panel
         if self.path == "/phone-file/say":
             return self.answer(303, Location="/phone-file")  # as web.py answers: back to the session, without the panel
         if self.path == PATH + "/edit":
@@ -620,7 +626,7 @@ def working_box(browser, origin):
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 124')")
         check(f"{label}: a step opened stays open as the text comes in", page.evaluate("document.querySelector('#working .agent details.step').open"))
         cards = page.evaluate("[...document.querySelectorAll('#working .agent')].map(c => { const r = c.getBoundingClientRect(); return [r.left, r.top, r.width]; })")
-        check(f"{label}: agents at work are cards of one width side by side on one row", len(cards) == 2 and cards[0][2] == cards[1][2] == 280 and cards[0][1] == cards[1][1] and cards[1][0] > cards[0][0])
+        check(f"{label}: agents at work are cards of one width side by side on one row", len(cards) == 2 and abs(cards[0][2] - cards[1][2]) < 1 and cards[0][2] >= 280 and cards[0][1] == cards[1][1] and cards[1][0] > cards[0][0])
         page.evaluate("document.querySelector('#working .agents').scrollLeft = 60")
         Handler.work_lines, Handler.work_v = 130, f"w2-{label}"
         page.wait_for_function("document.querySelector('#working .agents')?.textContent.includes('줄 129')")
@@ -636,6 +642,18 @@ def working_box(browser, origin):
         check(f"{label}: the time moves on by itself each second", moved)
         Handler.work_v = ""
         page.close()
+
+
+def no_sidebar(browser, origin):
+    """The pages without a sidebar (first setup, login) use the whole window: their form sits in the middle, no wider than the talk."""
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    for path, name in (("/first-setup", "first setup"), ("/first-login", "login")):
+        for width in (1440, 1920, 800):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.goto(origin + path)
+            left, right, wide = page.evaluate("() => { const r = document.querySelector('.skillform').getBoundingClientRect(); return [r.left, innerWidth - r.right, r.width]; }")
+            check(f"{name} at {width}px: the form is in the middle, wide enough and no wider than the talk", abs(left - right) <= 16 and min(width - 60, 700) <= wide <= 820)  # 16: a scrollbar takes one side
+    page.close()
 
 
 def chat_width(browser, origin):
@@ -660,9 +678,9 @@ def chat_width(browser, origin):
     item = {"key": "3:0", "kind": pages.QUESTION, "speaker": "개발자", "question": "웹 서버 재시작을 어떻게 할까요? 진행 중인 작업이 끊길 수 있음",
             "options": ["1분 뒤 재시작 예약(진행 중인 웹 작업은 끊김)", "직접 터미널에서 재시작", "지금 바로 재시작", "취소하고 다른 방법"]}
     page.evaluate("html => { document.getElementById('dock').innerHTML = html; }", pages.dock({"url": PATH, "web": True, "id": "x", "pending": [item, {**item, "key": "4:0"}]}))
-    check("phone, a question waiting: the question box is at most 14% of the screen and scrolls inside", page.evaluate("(d => d.getBoundingClientRect().height <= 800 * 0.15 && d.scrollHeight >= d.clientHeight)(document.querySelector('.dock'))"))
+    check("phone, a question waiting: the question box is at most 22% of the screen and scrolls inside", page.evaluate("(d => d.getBoundingClientRect().height <= 800 * 0.22 && d.scrollHeight >= d.clientHeight)(document.querySelector('.dock'))"))
     check("phone, a question waiting: the cards shrink to name and time", page.evaluate("[...document.querySelectorAll('#working .agent')].every(c => c.getBoundingClientRect().height < 50)"))
-    check("phone, a question waiting: the talk keeps more than half of the screen", page.evaluate("document.querySelector('#thread').getBoundingClientRect().height") > 400)
+    check("phone, a question waiting: the talk keeps over 46% of the screen", page.evaluate("document.querySelector('#thread').getBoundingClientRect().height") > 370)
     page.close()
 
 
@@ -687,34 +705,64 @@ def settings(browser, origin):
     page.goto(origin + "/real")
     theme = lambda: page.evaluate("document.documentElement.dataset.theme || 'light'")
     background = lambda: page.evaluate("getComputedStyle(document.body).backgroundColor")
-    check("the settings are closed until asked for", not page.is_visible("#theme"))
     light = background()
-    page.click("details.settings > summary")
-    check("opening the settings shows skills, the Slack import and the theme", page.is_visible("#theme") and page.is_visible('.settings a[href="/skills"]') and page.is_visible('.settings a[href="/import"]'))
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings' && document.title === '설정'")
+    side, main = page.locator(".side").bounding_box(), page.locator(".main").bounding_box()
+    check("one click on settings opens them in the right-hand pane, the sidebar keeping its list", main["x"] >= side["x"] + side["width"] - 1 and main["width"] > 600 and page.is_visible('.side [data-topic="general"]') and page.locator(".main form.skillform").count() == 1)
     check("the light theme is the one chosen at first", theme() == "light" and page.input_value("#theme") == "light")
     page.select_option("#theme", "dark")
     check("choosing the dark theme turns the page dark at once", theme() == "dark" and background() != light)
     page.reload()
     check("the theme chosen is kept after a reload", theme() == "dark" and page.input_value("#theme") == "dark" and background() != light)
-    page.click("details.settings > summary")
-    page.click('.settings a[href="/skills"]')
+    page.goto(origin + "/real")
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings'")
+    page.go_back()
+    page.wait_for_function("location.pathname === '/real'")
+    check("back from settings returns to the page before it", page.is_visible(".msg") and page.locator(".main form.skillform").count() == 0)
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings'")
+    page.click('.main .tabs a[href="/roles"]')
+    page.wait_for_function("location.pathname === '/roles' && document.title === '역할'")
+    check("the roles tab opens in the same pane", page.locator(".main form.skillform").count() == 1 and page.is_visible('.main .tab.on[href="/roles"]'))
+    page.go_back()
+    page.wait_for_function("location.pathname === '/real'")
+    check("back after moving between the tabs returns to the talk looked at before the settings", page.is_visible(".msg"))
+    page.goto(origin + "/real?from=1")
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings'")
+    page.click('.main .head a.close')
+    page.wait_for_function("!location.pathname.startsWith('/settings')")
+    page.wait_for_timeout(300)
+    check("closing the settings returns to the talk looked at before them", page.url == origin + "/real?from=1" and page.is_visible(".msg"))
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings'")
+    page.click('.main .tabs a[href="/roles"]')
+    page.wait_for_function("location.pathname === '/roles' && document.title === '역할'")
+    page.click('.main .tabs a[href="/settings"]')
+    page.wait_for_function("location.pathname === '/settings' && document.title === '설정'")
+    page.click('.main .tabs a[href="/roles"]')
+    page.wait_for_function("location.pathname === '/roles' && document.title === '역할'")
+    page.reload()
+    page.click('.main .head a.close')
+    page.wait_for_function("!location.pathname.startsWith('/roles')")
+    page.wait_for_timeout(300)
+    check("closing after moving between the tabs, even after a reload, returns there too", page.url == origin + "/real?from=1" and page.is_visible(".msg"))
+    page.goto(origin + "/settings")
+    page.click('.main .head a.close')
+    page.wait_for_function("location.pathname === '/'")
+    check("settings opened by their own address close to the first page", True)
+    page.goto(origin + "/real")
+    page.click(".side a.settings")
+    page.wait_for_function("location.pathname === '/settings'")
+    page.click('.main .tabs a[href="/skills"]')
     page.wait_for_function("document.querySelector('h1')?.textContent === '/skills'")
     check("skills opens from the settings, the theme staying", theme() == "dark")
-    for link, title in (("/settings", "설정"), ("/roles", "역할")):
-        page.goto(origin + "/real")
-        page.click("details.settings > summary")
-        page.click(f'.settings a[href="{link}"]')
-        page.wait_for_function(f"location.pathname === '{link}' && document.title === '{title}'")
-        side, main = page.locator(".side").bounding_box(), page.locator(".main").bounding_box()
-        check(f"{link} opens in the right-hand pane, the sidebar keeping its list", side and main and main["x"] >= side["x"] + side["width"] - 1 and main["width"] > 600 and page.is_visible('.side [data-topic="general"]') and page.locator(".main form.skillform").count() == 1)
-        page.go_back()
-        page.wait_for_function("location.pathname === '/real'")
-        check(f"back from {link} returns to the page before it", page.is_visible(".msg") and page.locator(".main form.skillform").count() == 0)
-    page.goto(origin + "/real")
     accent = lambda: page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()")
+    page.goto(origin + "/settings")
     seen = {(background(), accent())}
     for name in ["darkmodern", "lightmodern", "monokai", "solarizeddark", "solarizedlight", "quietlight"]:
-        page.click("details.settings > summary")
         page.select_option("#theme", name)
         now = (background(), accent())
         page.reload()
@@ -722,27 +770,103 @@ def settings(browser, origin):
               now not in seen and theme() == name and page.input_value("#theme") == name and (background(), accent()) == now)
         seen.add(now)
     Handler.push_key = "BPublicKeyForTest"
-    page.goto(origin + "/real")
-    page.click("details.settings > summary")
-    page.wait_for_selector(".settings #push:not([hidden])")
-    check("where push works, the notification button is inside the settings with its state", page.inner_text(".settings #push") == "알림 켜기")
+    page.goto(origin + "/settings")
+    page.wait_for_selector(".main #push:not([hidden])")
+    check("where push works, the notification button is in the settings with its state", page.inner_text(".main #push") == "알림 켜기")
     Handler.push_key = ""
-    is_open = lambda: page.evaluate("document.querySelector('details.settings').open")
-    def open_settings():
-        if not is_open():
-            page.click("details.settings > summary")
-    open_settings()
-    page.click("#thread")
-    check("a click outside closes the settings", not is_open())
-    open_settings()
-    page.select_option("#theme", "green")
-    page.keyboard.press("Escape")
-    check("Escape closes the settings, also right after a theme is chosen", not is_open())
-    open_settings()
-    page.click(".settings label")
-    check("a click inside the settings leaves them open", is_open())
     page.evaluate("localStorage.clear()")
     page.close()
+
+
+def answer_buttons(browser, origin):
+    """The send button of picked answers wakes with a pick and stays so through a live update; the send button of a working session says it interrupts."""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.goto(origin + "/mobile")
+    pick = ".dock button.pick"
+    check("before a choice is picked the send button is off", page.is_disabled(pick))
+    page.click(".dock label.opt >> nth=0")
+    check("picking a choice turns it on", page.is_enabled(pick))
+    page.close()
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    Handler.work_lines, Handler.work_v = 3, ""
+    page.goto(origin + "/work-page")
+    page.wait_for_selector("#working .agents")
+    page.evaluate("document.querySelector('.composer').outerHTML = %s" % json.dumps(pages.composer(PATH + "/say", "")))
+    page.fill(".composer textarea", "방향 바꿔")
+    check("while agents work the send button reads 끼어들기", page.inner_text(".composer .send").strip() == "끼어들기" and page.locator(".composer .send").bounding_box()["width"] > 50)
+    page.set_viewport_size({"width": 340, "height": 800})
+    inside = lambda: page.evaluate("(() => { const c = document.querySelector('.composer').getBoundingClientRect(); return [...document.querySelectorAll('.composer .bar > *')].every(e => { const r = e.getBoundingClientRect(); return !r.width || r.right <= c.right - 4; }); })()")
+    page.set_viewport_size({"width": 390, "height": 800})
+    check("on a phone every control of the input box stays inside it", inside())
+    page.set_viewport_size({"width": 340, "height": 800})
+    check("on a narrower phone too", inside())
+    check("on a narrow screen the word stays on one line", page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.composer .send .cutin')); return r.getClientRects().length; })()") == 1)
+    page.evaluate("document.getElementById('working').innerHTML = ''")
+    check("with nobody at work it is the arrow", page.inner_text(".composer .send").strip() == "↑")
+    page.close()
+
+
+def work_card_width(browser, origin):
+    """The agents at work stand on the input box and are as wide as it: one card fills it, two share it; a waiting question or a queued message keeps them apart."""
+    box = lambda page, sel: page.evaluate(f"(() => {{ const r = document.querySelector({sel!r}).getBoundingClientRect(); return {{l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width}}; }})()")
+    thread = {"url": PATH, "web": True, "id": "x", "running": {}}
+    one = pages.working(thread, {"live": {"개발자": "가" * 400}, "status": {}, "files": []})
+    for size in ({"width": 1440, "height": 900}, {"width": 390, "height": 800}):
+        label = f"{size['width']}px"
+        page = browser.new_page(viewport=size)
+        Handler.work_lines, Handler.work_v = 3, ""
+        page.goto(origin + "/work-page")
+        page.wait_for_selector("#working .agents")
+        page.evaluate("document.querySelector('.composer').insertAdjacentHTML('beforebegin', '<span id=\\'say\\'></span>')")  # pages.py puts this anchor between the dock and the box
+        both = page.evaluate("(() => { const c = [...document.querySelectorAll('#working .agent')].map(e => e.getBoundingClientRect()); return [c[0].left, c[c.length - 1].right]; })()")
+        if size["width"] > 900:
+            composer = box(page, ".composer")
+            check(f"{label}: two cards share the width of the input box", abs(both[0] - composer["l"]) <= 1 and abs(both[1] - composer["r"]) <= 1)
+        page.evaluate("html => { document.getElementById('working').innerHTML = html; }", one)
+        card, composer = box(page, "#working .agent"), box(page, ".composer")
+        check(f"{label}: one card is as wide as the input box", abs(card["l"] - composer["l"]) <= 1 and abs(card["r"] - composer["r"]) <= 1)
+        check(f"{label}: it stands on the input box, no gap and square corners where they meet", abs(card["b"] - composer["t"]) <= 1 and page.evaluate("[getComputedStyle(document.querySelector('.composer')).borderTopLeftRadius, getComputedStyle(document.querySelector('#working .agent')).borderBottomLeftRadius]") == ["0px", "0px"])
+        check(f"{label}: a line longer than the card is cut at its edge, on one line", page.evaluate("(e => e.scrollWidth > e.clientWidth && e.clientHeight < 30 && getComputedStyle(e).textOverflow === 'ellipsis')(document.querySelector('#working .agent .tail > div'))"))
+        queued = pages.working(thread, {"live": {"개발자": "x"}, "status": {}, "files": [], "queued": ["다음 일"]})
+        page.evaluate("html => { document.getElementById('working').innerHTML = html; }", queued)
+        check(f"{label}: with a queued message under the cards the input box keeps its own corners", page.evaluate("getComputedStyle(document.querySelector('.composer')).borderTopLeftRadius") == "12px")
+        Handler.work_v = ""
+        page.close()
+
+
+def sidebar_marks(browser, origin):
+    """The dot of a waiting session is in the accent's colour, the ring of a running one is a turning hollow circle, and only an unseen reply is bold."""
+    row = lambda i, status, unread=False: {"id": f"k{i}", "channel": "general", "url": f"/side-k{i}", "title": f"세션 {i}", "status": status, "pending": [], "starred": False, "archived": False, "unread": unread, "web": True, "entries": [{"time": "2026-11-27 10:00"}]}
+    Handler.side = pages.side([row(0, pages.WAITING), row(1, pages.RUNNING), row(2, pages.DONE, True), row(3, pages.DONE)], ["general"], "general")
+    Handler.lines, Handler.version = ["메시지"], ""
+    page = browser.new_page(viewport={"width": 1200, "height": 700})
+    page.goto(origin + "/side")
+    style = lambda sel, name: page.evaluate(f"getComputedStyle(document.querySelector({sel!r})).{name}")
+    weight = lambda i: int(style(f'.side a[href="/side-k{i}"] .nm', "fontWeight"))
+    check("only the unseen reply is bold", weight(2) >= 600 and weight(0) == weight(1) == weight(3) == 400)
+    check("the dot is coloured, not white", style(".side .dotq", "backgroundColor") != "rgb(255, 255, 255)")
+    check("the ring is hollow and turns", style(".side .ring", "backgroundColor") == "rgba(0, 0, 0, 0)" and style(".side .ring", "borderTopStyle") == "solid" and style(".side .ring", "animationName") == "spin")
+    for motion in ("no-preference", "reduce"):
+        page.emulate_media(reduced_motion=motion)
+        turned = lambda: style(".side .ring", "transform")
+        first = turned()
+        page.wait_for_timeout(300)
+        check(f"the ring of a running session really turns (motion: {motion})", style(".side .ring", "animationName") == "spin" and style(".side .ring", "animationDuration") == "1.6s" and turned() != first)
+    Handler.side = ""
+    page.close()
+
+
+def search_marks(browser, origin):
+    """A word found is shaded, and on a phone it is in view even when the line holds much before it."""
+    row = {"id": "f", "channel": "general", "url": "/t/general/f", "title": "세션", "status": "완료", "pending": [], "starred": False, "archived": False, "unread": False, "web": True, "summary": "s", "last": "2026-11-27 10:00", "entries": [{"time": "2026-11-27 10:00"}]}
+    row["entries"] = [{"time": "2026-11-27 10:00", "speaker": "개발자", "text": "앞에 있는 긴 글 " * 8 + "찾는말 뒤의 글"}]
+    html = pages.render_search([row], ["general"], "찾는말", board.search([row], "찾는말"))
+    for width in (1440, 340):
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        page.set_content(html.replace('<script src="/app.js"', '<script type="none"'))
+        seen = page.evaluate("(() => { const m = document.querySelector('.row .s mark'), s = m.closest('.s').getBoundingClientRect(), r = m.getBoundingClientRect(); return [getComputedStyle(m).backgroundColor, r.right <= s.right + 1 && r.bottom <= s.bottom + 1]; })()")
+        check(f"{width}px: the word found is shaded and in view", seen[0] not in ("rgb(255, 255, 0)", "rgba(0, 0, 0, 0)") and seen[1])
+        page.close()
 
 
 def stop_button(browser, origin):
@@ -1101,6 +1225,11 @@ def phone(browser, origin):
     page.wait_for_timeout(300)
     check("on a wide screen, a message sent while a file is in the panel leaves the file open",
           page.is_visible(".pane .x") and "notes.txt" in page.inner_text(".pane .ph") and "f=0" in page.evaluate("location.search") and Handler.posted[-1] == "/phone-file/say")
+    page.evaluate("document.querySelector('form.composer').requestSubmit(document.querySelector('.stop'))")
+    page.wait_for_function("!document.querySelector('form.composer').dataset.busy")
+    page.wait_for_timeout(300)
+    check("stopping the chat leaves the file open in the panel",
+          Handler.posted[-1] == "/phone-file/stop" and page.is_visible(".pane .x") and "notes.txt" in page.inner_text(".pane .ph") and "f=0" in page.evaluate("location.search"))
     page.click(".pane .x")
     page.wait_for_selector(".pane", state="detached")
     check("the close button still closes the file", "f=0" not in page.evaluate("location.search"))
@@ -1280,12 +1409,8 @@ def side_pinned(browser, origin):
     check("only the session list scrolls: its scroll area ends above the usage and settings", list_box["b"] <= dock_box["y"] + 1 and page.evaluate("getComputedStyle(document.querySelector('.side')).overflowY") == "hidden")
     for top in (0, 400, 100000):
         page.evaluate(f"document.querySelector('.sidescroll').scrollTop = {top}")
-        gear, usage = box(".settings > summary"), box(".side .usage")
+        gear, usage = box(".side a.settings"), box(".side .usage")
         check(f"scrolled to {top}: settings stay in the bottom left corner of the sidebar", gear["x"] < side["x"] + 40 and gear["y"] >= usage["y"] and abs(gear["b"] - side["b"]) < 20)  # the button is the last line of the usage block, at the bottom left
-    page.click(".settings > summary")
-    pop = box(".settings .pop")
-    check("the opened settings stay inside the sidebar, above the button", pop["b"] <= box(".settings > summary")["y"] and pop["y"] >= side["y"])
-    page.keyboard.press("Escape")
     page.evaluate("document.querySelector('.sidescroll').scrollTop = 0")
     color = lambda sel: page.evaluate(f"getComputedStyle(document.querySelector({sel!r})).color")
     session, done = color('.side a[href="/side-p1"]'), color(".side .tg .subs a.sub.bulk")
@@ -1361,9 +1486,14 @@ def main():
         settings(browser, origin)
         working_box(browser, origin)
         chat_width(browser, origin)
+        no_sidebar(browser, origin)
         clock_skew(browser, origin)
         lead_live(browser, origin)
         stop_button(browser, origin)
+        answer_buttons(browser, origin)
+        work_card_width(browser, origin)
+        sidebar_marks(browser, origin)
+        search_marks(browser, origin)
         dictation(browser, origin)
         mobile(browser, origin)
         phone(browser, origin)

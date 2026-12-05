@@ -21,7 +21,8 @@ WAITING, RUNNING, DONE = "입력 대기", "진행 중", "완료"
 ENTRY_RE = re.compile(r"^### ([\w#-]{1,22}) \((\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)(?: \[([^\]\n]+)\])?\n\n", re.MULTILINE)
 TITLE_LIMIT = 60
 GUESS_LIMIT = 5  # questions guessed from one message without ASK lines
-SNIPPET = 40  # characters shown on each side of a search hit
+SNIPPET = 40  # characters shown after a search hit
+LEAD = 12  # and before it: a result is one line, and the hit has to be in view on a narrow screen
 LINK_RE = re.compile(r"<(https?://[^|>\s]+)(?:\|([^>]*))?>")  # Slack's own link markup in what the user typed
 KEPT = {}  # (kind, path) -> (file stamp, what was read): every page reads every log, most of them unchanged since the last look
 
@@ -168,6 +169,11 @@ def steps_by_entry(path):
     return done, open_steps
 
 
+def plain_title(summary):
+    """A title taken from a first message: whom it named at its head is left out."""
+    return re.sub(r"^(?:@[^\s,]+[\s,]+)+", "", summary)
+
+
 def load(path, now, web, asking=None, meta=None):
     """One thread from its log file, or None for an empty log.
 
@@ -189,7 +195,7 @@ def load(path, now, web, asking=None, meta=None):
         thread["status"], thread["pending"] = WAITING, [{**ask, "question": title, "key": ""} for title in cards] + thread["pending"]
     thread["steps"], thread["running"] = kept("trace", path.with_name(path.name + ".trace"), lambda _: steps_by_entry(path))
     agents = [e for e in entries if e["speaker"] not in (USER, "봇")]
-    title = next(e for e in [*[e for e in entries if e["speaker"] == USER], entries[0]])["summary"]
+    title = plain_title(next(e for e in [*[e for e in entries if e["speaker"] == USER], entries[0]])["summary"])
     thread["title"] = meta.get("titles", {}).get(thread["id"]) or meta.get("auto_titles", {}).get(thread["id"]) or (title if len(title) <= TITLE_LIMIT else title[: TITLE_LIMIT - 1] + "…")
     thread["digests"] = meta.get("digests", {}).get(thread["id"], {})
     thread["archived"] = thread["id"] in meta.get("archived", ())
@@ -235,7 +241,7 @@ def search(threads, query):
         hit = next((text for text in (without_halt(e["text"]) if e["speaker"] == USER else e["text"] for e in thread["entries"]) if needle in text.lower()), None)
         if hit is not None:
             at = hit.lower().index(needle)
-            found.append((thread, ("…" if at > SNIPPET else "") + " ".join(hit[max(at - SNIPPET, 0) : at + len(needle) + SNIPPET].split())))
+            found.append((thread, ("…" if at > LEAD else "") + " ".join(hit[max(at - LEAD, 0) : at + len(needle) + SNIPPET].split())))
         elif needle in thread["title"].lower():
             found.append((thread, thread["summary"]))
     return found
