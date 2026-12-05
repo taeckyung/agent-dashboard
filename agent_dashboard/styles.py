@@ -448,9 +448,15 @@ a.file:hover { border-color:var(--accent); color:var(--ink); }
   .composer:has(.send .cutin) .bar { gap:0; }  /* two worded buttons share the line with the rest: no room is spent between them */
   .composer .bar .btn { white-space:nowrap; }
   .composer .bar .cut, .composer .bar label { padding-left:6px; padding-right:6px; }
+  .composer .bar { flex-wrap:wrap; justify-content:flex-end; }  /* wider letters than usual: the buttons take a second line before one leaves the box */
   .send, .stop { width:44px; height:44px; border-radius:10px; font-size:18px; }
   .box { margin-left:14px; margin-right:14px; }
   .flow-wide { display:none; }
   .flow-list { display:block; padding-bottom:env(safe-area-inset-bottom); }
+}
+
+@media (max-width:400px) {  /* a narrow phone: less room inside the worded buttons, so they still share one line */
+  .composer:has(.send .cutin) .bar .btn.txt:not([hidden]), .composer:has(.send .cutin) .bar label, .composer:has(.send .cutin) .bar .cut { padding-left:3px; padding-right:3px; font-size:12px; }
+  #working:has(.pulse) ~ .composer .send, #thread:has(.msg.live) ~ .composer .send { padding:0 8px; font-size:12px; }
 }
 """

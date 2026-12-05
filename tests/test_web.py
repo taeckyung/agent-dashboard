@@ -272,7 +272,7 @@ if "ASKCOLOR" in prompt:
 if "PLANIT" in prompt:
     text = "계획 " + show(approve([("ExitPlanMode", {"plan": "1단계: 파일을 고친다"})])[0])
 if "NEEDBASH" in prompt:
-    text = "권한 " + " ".join(d["behavior"] for d in approve([("Monitor", {"command": "git push"}), ("Monitor", {"command": "sudo ls"})]))
+    text = "권한 " + " ".join(d["behavior"] for d in approve([("mcp__perm__approve", {"command": "git push"}), ("mcp__perm__approve", {"command": "sudo ls"})]))
 if "SAFEBASH" in prompt:
     text = "자동 " + " ".join(d["behavior"] for d in approve([("Bash", {"command": "pytest -q"}), ("Write", {"file_path": "ok.txt", "content": "hi"}), ("run_command", {"CommandLine": "ls"}), ("write_file", {"Path": "ok2.txt", "Content": "hi"}), ("Write", {"file_path": "/tmp/ok_outside.txt", "content": "hi"})]))
 if "SEEFILE" in prompt:
@@ -1109,7 +1109,7 @@ async def cards():
     check("rejecting the plan is a denial for the agent", "계획 deny" in by()[thread]["entries"][-1]["text"])
     url, thread = await start("NEEDBASH 해 줘")
     ts, card = await card_of(thread)
-    check("a tool outside the allowed ones asks the user, with what it would run", card["text"] == "권한 요청" and "Monitor" in card["blocks"][0]["text"]["text"] and "git push" in card["blocks"][0]["text"]["text"])
+    check("a tool outside the allowed ones asks the user, with what it would run", card["text"] == "권한 요청" and "mcp__perm__approve" in card["blocks"][0]["text"]["text"] and "git push" in card["blocks"][0]["text"]["text"])
     uid = card["blocks"][1]["block_id"].split("|")[0]
     await post(url + "/act", {"card": ts, "press": f"{uid}|perm|perm_allow|allow"})
     await until(lambda: engine.view(thread)["cards"] and engine.view(thread)["cards"][0][0] != ts)

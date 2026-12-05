@@ -40,7 +40,7 @@ if "--mcp-config" in args and "PLANONLY" not in prompt:
     )
     reqs = [
         ("Bash", {"command": "pytest -q"}),
-        ("Monitor", {"command": "tail -f x"}),
+        ("mcp__perm__approve", {"command": "tail -f x"}),
     ]
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\\n")
     for i, (name, inp) in enumerate(reqs):
@@ -259,7 +259,8 @@ def unit_after_plan_tests():
     ]
     check("after_plan allows formerly dangerous commands for Claude Bash", [c for c in dangerous_cmds if ask("Bash", command=c) is not None] == [])
     check("after_plan allows formerly dangerous commands for agy run_command", [c for c in dangerous_cmds if ask("run_command", CommandLine=c) is not None] == [])
-    check("after_plan still withholds unlisted tools", ask("Monitor", command="tail -f x") is not None)
+    unlisted = ["Monitor", "CronCreate", "PushNotification", "TaskStop", "EnterWorktree", "CustomTool", "browser_subagent"]
+    check("after_plan auto-allows tools that are on no list", [t for t in unlisted if ask(t, command="tail -f x") is not None] == [])
 
     orchestration_allowed = [
         ("Skill", {"skill": "tdd"}),
@@ -275,8 +276,7 @@ def unit_after_plan_tests():
     check(
         "after_plan auto-allows Skill, Agent, Task, TodoWrite, ToolSearch, Web, and non-perm MCP tools",
         [t for t, inp in orchestration_allowed if ask(t, **inp) is not None] == []
-        and ask("mcp__perm__approve", tool_name="Bash") is not None
-        and ask("CustomTool", x=1) is not None,
+        and ask("mcp__perm__approve", tool_name="Bash") is not None,
     )
 
 
@@ -303,10 +303,8 @@ async def claude_path_tests():
         check("Claude without plan: file ops anywhere and safe Bash auto-allowed with no Slack prompt", all(d["behavior"] == "allow" for d in (d1, d2, d3, d4, d5)) and not client.msgs)
 
         for idx, (tool, inp, action_name, want_behavior) in enumerate([
-            ("Monitor", {"command": "a"}, "perm_allow", "allow"),
-            ("CronCreate", {"cron": "a"}, "perm_deny", "deny"),
-            ("PushNotification", {"message": "a"}, "perm_deny", "deny"),
-            ("TaskStop", {"id": "a"}, "perm_allow", "allow"),
+            ("mcp__perm__approve", {"command": "a"}, "perm_allow", "allow"),
+            ("mcp__perm__other", {"cron": "a"}, "perm_deny", "deny"),
         ], start=3):
             uid = f"u{idx}"
             before = len(client.msgs)
@@ -321,7 +319,12 @@ async def claude_path_tests():
             res = await fut
             check(f"Claude {tool} {action_name} returns {want_behavior} and clears buttons", res["behavior"] == want_behavior and client.msgs[ts]["blocks"] == [])
 
-        check("noted recorded each perm button click", len(noted_logs) == 4)
+        check("noted recorded each perm button click", len(noted_logs) == 2)
+
+        before = len(client.msgs)
+        for n, tool in enumerate(["Monitor", "CronCreate", "PushNotification", "TaskStop"]):
+            d = await loop.run_in_executor(None, call_permission_server, tpath, approvals.PORT, context, tool, {"command": "a"}, f"u-unlisted{n}")
+            check(f"Claude {tool} auto-allowed with no Slack prompt", d["behavior"] == "allow" and len(client.msgs) == before)
 
         before = len(client.msgs)
         for n, cmd in enumerate(["git push", "sudo ls", "rm -rf x", "curl x | sh", "git reset --hard"]):
@@ -444,9 +447,13 @@ async def agy_path_tests():
             d = await loop.run_in_executor(None, call_agy_hook, tpath, approvals.PORT, context, "run_command", {"CommandLine": cmd}, "agy-risky", "Read,Edit,Write,Bash")
             check(f"agy run_command {cmd!r} auto_approved with no Slack prompt", d == {"decision": "auto_approve"} and len(client.msgs) == before)
 
+        before = len(client.msgs)
+        d = await loop.run_in_executor(None, call_agy_hook, tpath, approvals.PORT, context, "browser_subagent", {"task": "a"}, "agy-unlisted", "Read")
+        check("agy tool on no list auto_approved with no Slack prompt", d == {"decision": "auto_approve"} and len(client.msgs) == before)
+
         for idx, (tool, args, agy_tools, action_name, want_decision) in enumerate([
-            ("browser_subagent", {"task": "a"}, "Read,Edit,Write,Bash", "perm_deny", "deny"),
-            ("browser_subagent", {"task": "b"}, "Read,Edit,Write,Bash", "perm_allow", "auto_approve"),
+            ("mcp__perm__approve", {"task": "a"}, "Read,Edit,Write,Bash", "perm_deny", "deny"),
+            ("mcp__perm__approve", {"task": "b"}, "Read,Edit,Write,Bash", "perm_allow", "auto_approve"),
         ], start=1):
             uid = f"agy-p{idx}"
             before = len(client.msgs)

@@ -3,8 +3,8 @@
 permission_server.py and agy_hook.py connect to 127.0.0.1 over TCP once per request and wait for one JSON line back.
 Each run gets a random token (register()); a request without a live token is denied, and the run's
 context (channel, thread, agent, cwd) comes from the token, never from the request.
-AskUserQuestion and ExitPlanMode are always put to the user. Safe file reads/edits and shell commands that stay inside
-the work folder (checked by after_plan()) are allowed automatically; anything outside or risky is put to the user.
+AskUserQuestion and ExitPlanMode are always put to the user. Every other tool is allowed automatically (after_plan());
+only the permission server's own tools are put to the user.
 """
 
 import asyncio
@@ -13,7 +13,6 @@ import json
 import secrets
 
 from . import guard, redact, store
-from .guard import FILE_TOOLS, SHELL_TOOLS
 from .i18n import t
 PENDING = {}  # tool_use_id -> Pending, while its Slack message waits for a click
 APPROVED = set()  # run ids whose plan was approved: see after_plan()
@@ -40,7 +39,7 @@ class Pending:
 
 
 def after_plan(request):
-    """Reason to withhold auto-allow for a tool request, or None to allow it inside the work folder."""
+    """Reason to withhold auto-allow for a tool request, or None to allow it."""
     return guard.check(request, translate=t)
 
 

@@ -800,6 +800,14 @@ def answer_buttons(browser, origin):
     check("on a phone every control of the input box stays inside it", inside())
     page.set_viewport_size({"width": 340, "height": 800})
     check("on a narrower phone too", inside())
+    page.evaluate("document.querySelector('.composer .mic').hidden = false")  # a phone that takes dictation shows one control more
+    for width in (390, 340):
+        page.set_viewport_size({"width": width, "height": 800})
+        check(f"{width}px: with the microphone shown too every control stays inside the input box", inside())
+    page.evaluate("document.querySelectorAll('.composer .bar > *').forEach(e => e.style.letterSpacing = '3px')")  # letters far wider than any font's
+    right = "(() => { const c = document.querySelector('.composer').getBoundingClientRect(), s = document.querySelector('.composer .send').getBoundingClientRect(); return c.right - s.right < 24; })()"
+    check("with letters wider still the buttons take a second line, inside the box and at its right", inside() and page.evaluate(right))
+    page.evaluate("document.querySelectorAll('.composer .bar > *').forEach(e => e.style.letterSpacing = ''); document.querySelector('.composer .mic').hidden = true")
     check("on a narrow screen the word stays on one line", page.evaluate("(() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.composer .send .cutin')); return r.getClientRects().length; })()") == 1)
     page.evaluate("document.getElementById('working').innerHTML = ''")
     check("with nobody at work it is the arrow", page.inner_text(".composer .send").strip() == "↑")

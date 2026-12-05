@@ -308,7 +308,7 @@ EN = {
     "에이전트 작업 창구": "agent-dashboard",
     "세션 {n}개": "{n} sessions",
     "작업 폴더를 알 수 없어 허용할 수 없음.": "The work folder is unknown, so this cannot be allowed.",
-    "자동 허용은 파일 작업, 명령 실행, 웹/MCP 도구만 포함함. {tool}은 포함되지 않음.": "Auto-allow covers file operations, commands, and web/MCP tools only. {tool} is not covered.",
+    "승인 창구의 도구는 자동 허용하지 않음: {tool}": "The permission server's own tools are not auto-allowed: {tool}",
     "_선택: {names}_": "_picked: {names}_",
     "제출": "Submit",
     "승인": "Approve",

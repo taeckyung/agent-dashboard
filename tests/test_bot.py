@@ -156,7 +156,7 @@ if "ASKPAR" in prompt:
     both = approve([("AskUserQuestion", {"questions": [question("첫째?", ["가", "나"])]}), ("AskUserQuestion", {"questions": [question("둘째?", ["다", "라"])]})])
     text = "답 " + " / ".join(show(d) for d in both)
 if "NEEDBASH" in prompt:
-    text = "Monitor " + show(approve([("Monitor", {"command": "rm -rf x"})])[0])
+    text = "Monitor " + show(approve([("mcp__perm__approve", {"command": "rm -rf x"})])[0])
 if "PLANIT" in prompt:
     mode = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "none"
     plan = approve([("ExitPlanMode", {"plan": "# 계획\\n\\n1. **첫 단계**\\n2. 둘째 단계", "planFilePath": "/x/plan.md"})])[0]
@@ -164,7 +164,7 @@ if "PLANIT" in prompt:
     text = f"mode={mode} 계획 {show(plan)} 이후Bash {after['behavior']}"
 if "PLANWIDE" in prompt:
     approve([("ExitPlanMode", {"plan": "넓은 계획"})])
-    wide = approve([("Monitor", {"command": "tail -f x"}), ("Write", {"file_path": "/etc/x", "content": ""}), ("Write", {"file_path": "note.txt", "content": ""}), ("WebFetch", {"url": "https://ex.com"})])
+    wide = approve([("mcp__perm__approve", {"command": "tail -f x"}), ("Write", {"file_path": "/etc/x", "content": ""}), ("Write", {"file_path": "note.txt", "content": ""}), ("WebFetch", {"url": "https://ex.com"})])
     text = "이후 " + " ".join(d["behavior"] for d in wide)
 if "MIDHAND" in prompt and role == "연구원" and n == 1:  # a handoff line with more words after it: away from the end
     text += "\\nHANDOFF: 리뷰어\\n덧붙인 말"
@@ -794,7 +794,7 @@ async def questions(c):
     await bot.approval_click(c, "UME", press(msg["blocks"][1]["block_id"], "perm_deny", "deny"))
     await turn
     check("denied permission request updates the card and reaches the agent", bot.STATE["threads"]["1430.0"][-1][1].startswith("Monitor deny:") and c.msgs[ts]["blocks"] == [] and "거부됨" in c.msgs[ts]["text"])
-    check("permission decision is recorded in the transcript", bot.STATE["threads"]["1430.0"][-2] == ["사용자", "(개발자의 Monitor 실행을 버튼으로 거부함)"])
+    check("permission decision is recorded in the transcript", bot.STATE["threads"]["1430.0"][-2] == ["사용자", "(개발자의 mcp__perm__approve 실행을 버튼으로 거부함)"])
 
     n = len(c.order)
     turn = asyncio.create_task(send(c, "@연구원 ASKONE 중단할 질문", "1440.0", **ch))
@@ -878,7 +878,7 @@ async def plans(c):
     check("after a plan: safe commands allowed", [x for x in allowed if ask("Bash", command=x)] == [])
     check("after a plan: formerly dangerous commands allowed", [x for x in refused if ask("Bash", command=x)] == [])
     check("after a plan: file edits and reads allowed regardless of path", all(ask("Write", file_path=x) is None for x in ["src/a.py", f"{cwd}/b.py", "/etc/passwd", "../b.py", ".git/hooks/pre-commit"]) and ask("Edit", file_path=".GIT/config") is None and ask("Read", file_path=".env") is None and ask("NotebookEdit", notebook_path="n.ipynb") is None)
-    check("after a plan: unknown tools refused; WebFetch/WebSearch/Skill auto-allowed", ask("CustomTool", x=1) and ask("WebFetch", url="https://ex.com") is None and ask("WebSearch", query="q") is None and ask("Skill", skill="tdd") is None)
+    check("after a plan: unlisted tools and WebFetch/WebSearch/Skill auto-allowed; the permission server's own refused", ask("mcp__perm__approve", x=1) and ask("CustomTool", x=1) is None and ask("Monitor", command="x") is None and ask("WebFetch", url="https://ex.com") is None and ask("WebSearch", query="q") is None and ask("Skill", skill="tdd") is None)
     k = len(agents_only())
     await send(c, "/plan", "1520.0", **ch)
     check("/plan without a message shows help", len(agents_only()) == k and "/plan 메시지" in c.posts[-1]["text"])
