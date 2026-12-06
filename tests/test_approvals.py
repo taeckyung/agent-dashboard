@@ -69,6 +69,7 @@ os.environ["FAKE_LOG"] = str(ROOT / "claude_calls.jsonl")
             "log_dir": str(ROOT / "logs"),
             "work_dir": str(ROOT / "work"),
             "claude_bin": str(FAKE_CLAUDE),
+            "claude_engine": "cli",
             "router": False,
             "agents": {"개발자": {"tools": "Read,Edit,Write,Glob,Grep,Bash"}},
         },

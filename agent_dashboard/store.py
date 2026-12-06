@@ -57,11 +57,10 @@ def merged(saved):
 CFG = merged(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {})
 LANG = CFG.get("language") or "en"  # en or ko: the pages, the notes and the agents' instructions
 SETUP_DONE = bool(CFG.get("setup_done") or CONFIG_FILE.exists())  # a hand-written config.yaml counts as set up
-ALLOWED_USERS = set(CFG.get("allowed_users") or [])  # Slack member IDs; only the Slack front reads this
 LOG_DIR = Path(CFG.get("log_dir") or BASE / "logs").expanduser()
 WORK_DIR = Path(CFG.get("work_dir") or BASE / "work").expanduser()
 DEFAULT_CWD = CFG.get("default_cwd")
-INBOX = WORK_DIR / "inbox"  # files the user attached in Slack
+INBOX = WORK_DIR / "inbox"  # files the user attached
 INBOX.mkdir(parents=True, exist_ok=True)
 MAX_ATTACHMENT = 20 * 1024 * 1024
 UPLOAD_DIRS = [Path(d).expanduser() for d in CFG.get("upload_dirs", [])]
@@ -85,10 +84,7 @@ RESET = ("기본", "default")  # value that drops a per-thread /model / /effort 
 MODEL_RE = re.compile(r"[A-Za-z0-9][\w.\[\]-]*")
 MAX_BUDGET = CFG.get("max_budget_usd")  # per claude run, not per session
 MAX_TURNS = CFG.get("max_turns")
-UPDATE_LIMIT = 3000  # bytes; chat.update rejects longer text with msg_too_long
-LIVE_CHUNK = 900  # characters per live message; Korean is 3 bytes each
 HEARTBEAT = 30  # seconds of silence before the live message shows elapsed time
-STREAM_INTERVAL = float(CFG.get("stream_interval_sec", 3))
 SUMMARY_MODEL = CFG.get("summary_model", "haiku")
 SUMMARY_INTERVAL = float(CFG.get("summary_interval_sec", 20))
 UPLOAD_RE = re.compile(r"^UPLOAD:\s*(.+?)\s*$", re.MULTILINE)
@@ -100,8 +96,8 @@ SKILL_RE = re.compile(r"(/[\w:-]+)(.*)", re.DOTALL)  # "/skill args"
 TARGET_RE = re.compile(r"\s*@(모두|all|[\w-]+(?:#[1-9])?)(?![\w#])")
 # Commands the bot answers itself, as "/name". clear, compact, model and effort win over Claude Code's own,
 # which would act on one throwaway process.
-COMMANDS = ("agents", "assign", "cwd", "stop", "model", "effort", "usage", "clear", "compact", "plan", "btw", "help")
-THREAD_ONLY = ("/model", "/effort", "/clear", "/compact")
+COMMANDS = ("agents", "assign", "cwd", "stop", "model", "effort", "usage", "clear", "compact", "plan", "btw", "rewind", "help")
+THREAD_ONLY = ("/model", "/effort", "/clear", "/compact", "/rewind")
 PLAN_RE = re.compile(r"/plan\s+(.+)", re.DOTALL)
 
 

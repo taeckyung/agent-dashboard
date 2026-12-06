@@ -76,6 +76,8 @@ def kill(proc):
     Claude Code runs a tool's command in a session of its own, so killing the group of the process is not
     enough: the tree under it is collected first (psutil, on every OS) and each process in it is killed.
     """
+    if hasattr(proc, "stop"):  # a turn of the SDK engine: interrupted first, its process killed when that does not end it
+        return proc.stop()
     try:
         root = psutil.Process(proc.pid)
         tree = [*root.children(recursive=True), root]

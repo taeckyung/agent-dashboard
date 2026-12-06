@@ -120,7 +120,8 @@ def main():
         for language in ("en", "ko"):
             home = tmp / language
             (home / "home").mkdir(parents=True)
-            env = {**os.environ, "AGENT_DASHBOARD_HOME": str(home / "data"), "HOME": str(home / "home"), "USERPROFILE": str(home / "home"), "PYTHONPATH": str(SRC), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+            env = {**os.environ, "AGENT_DASHBOARD_HOME": str(home / "data"), "HOME": str(home / "home"), "USERPROFILE": str(home / "home"), "PYTHONPATH": str(SRC), "AGENT_DASHBOARD_CLAUDE_ENGINE": "cli",  # the fake claude speaks claude -p, not the SDK protocol
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
             web = Web(env)
             try:
                 pages, session = life_of_a_session(web, language)

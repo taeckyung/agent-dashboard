@@ -1,7 +1,7 @@
 """Stdio MCP server with one tool, `approve`, used as claude's --permission-prompt-tool.
 
 Claude Code calls the tool with {"tool_name", "input", "tool_use_id"} when a tool call needs a human.
-The request is forwarded over 127.0.0.1 TCP to the dashboard (web or Slack), which asks the user, and the answer is returned
+The request is forwarded over 127.0.0.1 TCP to the dashboard (the web), which asks the user, and the answer is returned
 as the text Claude Code expects: {"behavior": "allow", "updatedInput": {...}} or {"behavior": "deny", ...}.
 
 Environment: PERM_PORT (port on 127.0.0.1), PERM_TOKEN_FILE (owner-only file holding the secret of this run),

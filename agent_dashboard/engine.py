@@ -1,7 +1,7 @@
-"""Agent turns, handoff chains and text commands, independent of the chat front (Slack or web).
+"""Agent turns, handoff chains and text commands, independent of the chat front.
 
-A front passes a client with the Slack Web API methods the engine calls (chat_postMessage, chat_update,
-chat_delete, files_upload_v2, conversations_info); web_engine.WebClient is the web one.
+A front passes a client with the chat methods the engine calls (chat_postMessage, chat_update,
+chat_delete, files_upload_v2, conversations_info); web_engine.WebClient is the web one, and it sets live_updater.
 """
 
 import asyncio
@@ -12,10 +12,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import agy_engine, approvals, controls, learn, memory, runner, store
+from . import agy_engine, approvals, controls, learn, memory, runner, sdk_engine, sdk_run, store
 from .activity import ANSWER, ERROR, ERROR_RE, QUESTION, ask_note
 from .i18n import t
-from .slack_format import chunks, to_mrkdwn
 from .store import *  # noqa: F403  (configuration and state are used throughout)
 
 GUARDED_TOOLS = {"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -36,6 +35,7 @@ HELP_EN = (
     "`/effort level` the effort of this session (low, medium, high, xhigh, max). `/effort default` clears it\n"
     "`/compact @name` compact that agent's session. Without a name, the lead's\n"
     "`/clear` reset every agent session of this session\n"
+    "`/rewind @name` puts that agent's files back to before its last turn\n"
     "`/usage` the plan usage now and when it resets\n"
     "`/btw @name question` a side question, answered without stopping the work. Without a name, the lead answers. Neither enters the talk the agents read\n"
     "`/plan message` run in plan mode. The agent's plan comes back with approve/reject buttons"
@@ -50,7 +50,6 @@ def help_text():
         f"메시지를 쓰면 {store.LEAD}가 먼저 받아 진행을 제안하고, 다른 에이전트에게 일을 넘김\n"
         "`@이름 메시지` 특정 에이전트를 직접 지목. 여러 명이나 `@모두`는 동시에 작업함\n"
         "`@이름#1 @이름#2` 같은 에이전트를 여러 명 불러 따로 일하게 함\n"
-        "Slack 전용: `/agents` 설정 창 (에이전트 배정, 작업 폴더)\n"
         "*텍스트 명령*\n"
         "`/agents` 에이전트 목록과 이 채널의 배정 현황\n"
         "`/assign 이름1 이름2` 이 채널에 에이전트 배정\n"
@@ -61,6 +60,7 @@ def help_text():
         "`/effort 단계` 이 스레드의 추론 강도 지정 (low, medium, high, xhigh, max). `/effort 기본`은 해제\n"
         "`/compact @이름` 그 에이전트의 세션 압축. 이름을 빼면 진행 담당\n"
         "`/clear` 이 스레드의 세션을 모두 초기화\n"
+        "`/rewind @이름` 그 에이전트의 파일을 마지막 턴 이전으로 되돌림\n"
         "`/usage` 지금의 주간 사용량과 초기화 시각\n"
         "`/btw @이름 질문` 진행 중인 작업을 멈추지 않고 곁가지 질문에만 답함. 이름을 빼면 진행 담당. 문답은 다른 에이전트가 읽는 대화에 들어가지 않음\n"
         "`/plan 메시지` 계획 모드로 실행. 에이전트가 계획을 올리면 승인/거부 버튼으로 답함"
@@ -75,6 +75,7 @@ CONFIRM_TOOLS = "Read"  # the only tool of the harness's question about control 
 STOPS: dict[str, int] = {}  # thread -> number of stops, so queued messages can tell they were cancelled
 RUNNING: dict[str, set] = {}  # thread -> claude processes of the turns in progress
 TASKS: set[asyncio.Task] = set()
+live_updater = None  # the front sets it: (client, channel, thread, ts, look) -> (progress callback, live message ids, heartbeat)
 QUESTIONED: set = set()  # threads where an agent passed a question to the lead in the running chain
 CHANNEL_NAMES: dict[str, str] = {}
 
@@ -117,15 +118,15 @@ def system_prompt(name, members):
         return SYSTEM_EN.format(name=name, lead=LEAD_EN if name == store.LEAD else "", role=role, others=others, asking=asking)
     others = "\n".join(f"- {m}: {role_summary(m)}" for m in members if m != name) or "없음"
     lead = (
-        "너는 이 채널의 진행 담당이다. 사용자의 메시지는 항상 네가 먼저 받는다. "
+        "너는 이 대화방의 진행 담당이다. 사용자의 메시지는 항상 네가 먼저 받는다. "
         "요청을 파악해 어떻게 진행할지 짧게 제안하고, 실제 작업은 맞는 에이전트에게 할 일을 나눠 넘긴다. "
         "네가 바로 답할 수 있는 간단한 질문은 넘기지 않고 직접 답한다.\n\n"
     )
     return (
-        f"너는 Slack 채널에서 '{name}' 역할로 참여한다.\n\n{lead if name == store.LEAD else ''}{role}\n\n"
-        f"같은 채널의 다른 에이전트:\n{others}\n메시지는 '[화자] 내용' 형식으로 전달된다.\n"
+        f"너는 이 대화방에서 '{name}' 역할로 참여한다.\n\n{lead if name == store.LEAD else ''}{role}\n\n"
+        f"같은 대화방의 다른 에이전트:\n{others}\n메시지는 '[화자] 내용' 형식으로 전달된다.\n"
         "답변 본문만 작성하고 앞에 이름표를 붙이지 않는다. 일반 Markdown으로 간결하게 쓴다.\n"
-        "만든 파일을 Slack에 올리려면 답변 마지막에 'UPLOAD: 절대경로' 줄을 파일마다 한 줄씩 적는다.\n"
+        "만든 파일을 대화방에 올리려면 답변 마지막에 'UPLOAD: 절대경로' 줄을 파일마다 한 줄씩 적는다.\n"
         "다른 에이전트의 작업이나 의견이 필요하면 무엇을 해달라는지 본문에 적고, 답변 마지막 줄에 "
         "'HANDOFF: 이름'을 적는다 (여러 명은 쉼표로 구분). 그 에이전트가 이어서 발언한다.\n"
         "같은 역할 여러 명이 동시에 필요하면 'HANDOFF: 연구원#1, 연구원#2'처럼 번호를 붙이고, "
@@ -287,6 +288,14 @@ def stop_thread(thread):
     return len(procs)
 
 
+def topic_told(name, topic, thread):
+    """What a run is told after the role: the topic's instructions, and for the lead the note to tidy an overfull memory."""
+    told = memory.instructions(topic) if topic else ""
+    note = memory.tidy_note(topic, thread) if topic and base(name) == store.LEAD else ""
+    told = "\n\n".join(part for part in (told, note) if part)
+    return f"\n\n{t('이 주제의 지시문:')}\n{told}" if told else ""
+
+
 def model_of(thread, name):
     """The model of an agent's turns in a thread: the thread's /model, else the agent's, else "" (Claude Code's default)."""
     return STATE["overrides"].get(thread, {}).get("model") or AGENTS[base(name)].get("model") or ""
@@ -310,10 +319,11 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     model = model_of(thread, name)
     if store.engine_of(model) == "agy":  # fork never reaches here: /btw and /compact refuse a Gemini session
         return await agy_engine.run_agy(name, prompt, members, session_id, cwd, progress, thread, channel, plan, tools, model)
+    if sdk_engine.enabled():
+        return await sdk_run.run(name, prompt, members, session_id, cwd, progress, thread, channel, plan, fork, tools, model)
     cmd = [*store.claude_cmd(), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-    topic = topic_of(channel)  # memory and instructions are kept by the topic's log folder: Slack passes the channel's id
-    told = memory.instructions(topic) if topic else ""  # the topic's instructions, after the role
-    told = f"\n\n{t('이 주제의 지시문:')}\n{told}" if told else ""
+    topic = topic_of(channel)  # memory and instructions are kept by the topic's log folder
+    told = topic_told(name, topic, thread)  # the topic's instructions, after the role
     cmd += ["--append-system-prompt", system_prompt(name, members) + told, "--add-dir", str(INBOX)]
     agent = AGENTS[base(name)]
     if tools:
@@ -368,6 +378,11 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
         approvals.REJECTED.discard(run)
         if token:
             approvals.release(token)
+    return turn_result(result, junk, thread, session_id)
+
+
+def turn_result(result, junk, thread, session_id):
+    """(text, session id) of a finished claude turn: its result event, the non-JSON output it left, the session it began with."""
     if result is None and thread in STOPPED:
         return t("(중단됨)"), session_id
     if result is None:
@@ -376,46 +391,6 @@ async def run_claude(name, prompt, members, session_id, cwd, progress, thread=""
     if result.get("is_error") and not result.get("result"):  # e.g. max_turns or max_budget_usd reached
         text = t("(오류로 끝남: {why})", why="; ".join(result.get("errors") or []) or result.get("subtype"))
     return text, result.get("session_id") or session_id
-
-
-def live_updater(client, channel, thread, ts, look):
-    """Progress callback that streams into Slack, at most once per STREAM_INTERVAL.
-
-    A long answer rolls over into new replies, so earlier text stays visible.
-    Returns the callback, the list of live message timestamps and a heartbeat coroutine
-    that shows elapsed time while the agent produces no visible output.
-    """
-    last, sent, shown, began = 0.0, [ts], "", time.monotonic()
-
-    async def heartbeat():
-        while True:
-            await asyncio.sleep(HEARTBEAT)
-            if time.monotonic() - last < HEARTBEAT:
-                continue
-            note = t("_작업 중... {m}분 {s}초 경과_", m=int(time.monotonic() - began) // 60, s=int(time.monotonic() - began) % 60)
-            try:
-                await client.chat_update(channel=channel, ts=sent[-1], text=(shown + "\n" + note).strip())
-            except Exception as exc:
-                print(f"heartbeat update failed: {exc!r}", flush=True)
-
-    async def progress(text, tool, status=None):
-        nonlocal last, shown
-        if time.monotonic() - last < STREAM_INTERVAL and not status:  # a status of its own is shown at once
-            return
-        last = time.monotonic()
-        status = status or (t("_{tool} 사용 중..._", tool=tool) if tool else t("_작성 중..._"))
-        try:
-            parts = chunks(to_mrkdwn(text), LIVE_CHUNK)
-            while len(sent) < len(parts):
-                await client.chat_update(channel=channel, ts=sent[-1], text=parts[len(sent) - 1])
-                more = await client.chat_postMessage(channel=channel, thread_ts=thread, text=t("_작성 중..._"), **look)
-                sent.append(more["ts"])
-            shown = parts[-1]
-            await client.chat_update(channel=channel, ts=sent[-1], text=(shown + "\n" + status).strip())
-        except Exception as exc:  # a missed progress update (e.g. rate limit) must not fail the turn
-            print(f"progress update failed: {exc!r}", flush=True)
-
-    return progress, sent, heartbeat
 
 
 async def upload_files(client, channel, thread, paths, cwd):
@@ -429,20 +404,11 @@ async def upload_files(client, channel, thread, paths, cwd):
         await client.files_upload_v2(channel=channel, thread_ts=thread, file=str(path), title=path.name)
 
 
-async def deliver(client, channel, thread, live, parts, look):
-    """Replace the live messages with the final answer; long answers are posted fresh instead."""
-    updated = False
-    if len(live) == 1 and len(parts[0].encode()) <= UPDATE_LIMIT:
-        try:
-            await client.chat_update(channel=channel, ts=live[0], text=parts[0])
-            updated = True
-        except Exception as exc:
-            print(f"final update failed, posting instead: {exc!r}", flush=True)
-    if not updated:
-        for ts in live:
-            await client.chat_delete(channel=channel, ts=ts)
-    for part in parts[1 if updated else 0 :]:
-        await client.chat_postMessage(channel=channel, thread_ts=thread, text=part, **look)
+async def deliver(client, channel, thread, live):
+    """Close the live messages of a turn: its reply is in the log by now."""
+    await client.chat_update(channel=channel, ts=live[0], text="")
+    for ts in live[1:]:
+        await client.chat_delete(channel=channel, ts=ts)
 
 
 async def agent_turn(client, channel, thread, name, members, slash=None, plan=False):
@@ -470,9 +436,12 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     if slash:  # the last unseen message is the command itself
         earlier = "\n\n".join(f"[{speaker_tag(speaker)}] {text}" for speaker, text in unseen[:-1])
         prompt = slash + (f"\n\n{t('(이 명령 전에 스레드에 올라온 메시지)')}\n{earlier}" if earlier else "")
+    if slash and (shown := await sdk_run.slash_answer(thread, name, slash)) is not None:  # /context and /mcp, from the open session
+        await say(client, channel, thread, shown)
+        return []
     look = {"username": name, "icon_emoji": AGENTS[base(name)].get("emoji", ":robot_face:")}
     live = await client.chat_postMessage(channel=channel, thread_ts=thread, text=t("_작업 중..._"), **look)
-    progress, sent, heartbeat = live_updater(client, channel, thread, live["ts"], look)
+    progress, sent, heartbeat = live_updater(client, channel, thread, live["ts"], look)  # web_engine sets live_updater
     beat, began = asyncio.create_task(heartbeat()), time.monotonic()
     print(f"turn start {name} thread {thread}", flush=True)
     MESSAGE_START.pop((thread, name), None)  # left by a run that failed before its reply was settled: never read for this one
@@ -487,6 +456,16 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
         print(f"turn end {name} thread {thread} after {time.monotonic() - began:.0f}s", flush=True)
     orders, note, session_id, sending = await settle_orders(name, members, session_id, cwd, progress, thread, channel, reply)
     uploads = UPLOAD_RE.findall(reply) if sending else []
+    text, kind, handoff = compose_reply(thread, name, members, reply, orders, note)
+    STATE["sessions"][key] = session_id
+    record(await channel_name(client, channel), thread, name, text, kind)
+    await deliver(client, channel, thread, sent)
+    await upload_files(client, channel, thread, uploads, cwd)
+    return handoff
+
+
+def compose_reply(thread, name, members, reply, orders, note):
+    """What a reply is recorded as: (text with its notes, kind, agents it hands off to). orders: the text whose control lines count."""
     wanted = [n for line in HANDOFF_RE.findall(orders) for n in re.split(r"[,\s@]+", line)]
     handoff = list(dict.fromkeys(n for n in wanted if INSTANCE_RE.fullmatch(n) and base(n) in members and n != name))
     asks = ASK_RE.findall(orders)
@@ -504,11 +483,7 @@ async def agent_turn(client, channel, thread, name, members, slash=None, plan=Fa
     text += "".join("\n\n" + t("_질문은 {lead}에게 넘김: {ask}_", lead=store.LEAD, ask=ask) for ask in passed)
     if handoff:
         text += "\n\n" + t("_→ {names}에게 넘김_", names=", ".join(handoff))
-    STATE["sessions"][key] = session_id
-    record(await channel_name(client, channel), thread, name, text, kind)
-    await deliver(client, channel, thread, sent, chunks(to_mrkdwn(text)), look)
-    await upload_files(client, channel, thread, uploads, cwd)
-    return handoff
+    return text, kind, handoff
 
 
 def stopped(thread, name):
@@ -723,7 +698,7 @@ async def btw_reply(channel, thread, name, question, progress=None):
 
 
 async def cmd_btw(channel, thread, text):
-    """/btw [@name] question as a text command (Slack): btw_target and btw_reply. The web shows it in a panel of its own."""
+    """/btw [@name] question as a text command: btw_target and btw_reply. The web shows it in a panel of its own."""
     name, question = btw_target(channel, text)
     if not question:
         return btw_usage()
@@ -768,6 +743,8 @@ async def command(client, channel, thread, text, in_thread=True):
         reply = cmd_option(thread, cmd[1:], args)
     elif cmd == "/btw":
         reply = await cmd_btw(channel, thread, text)
+    elif cmd == "/rewind":
+        reply = await sdk_run.cmd_rewind(thread, channel, args)
     elif cmd == "/usage":
         reply = await cmd_usage()
     elif cmd == "/clear":
@@ -837,7 +814,7 @@ HELD: dict[str, dict] = {}  # thread -> {agent: transcript length when its hando
 
 
 def users_waiting(thread):
-    """True when a message of the user waits behind the chain: it goes before the handoffs left. The web sets this; Slack keeps its order."""
+    """True when a message of the user waits behind the chain: it goes before the handoffs left. The web sets this."""
     return False
 
 

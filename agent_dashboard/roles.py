@@ -1,4 +1,4 @@
-"""Agent roles: checks and changes shared by the web role editor and the Slack modal (slack/agent_settings.py)."""
+"""Agent roles: checks and changes made by the web role editor."""
 
 from . import store
 from .store import AGENTS, BASE, NAME_RE, STATE, TOOLS, role_path, save_agents, save_state

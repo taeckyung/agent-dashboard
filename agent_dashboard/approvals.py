@@ -1,4 +1,4 @@
-"""Slack side of the permission prompt: questions as buttons, plans and out-of-scope tools with approve/reject.
+"""The chat side of the permission prompt: questions as buttons, plans and out-of-scope tools with approve/reject.
 
 permission_server.py and agy_hook.py connect to 127.0.0.1 over TCP once per request and wait for one JSON line back.
 Each run gets a random token (register()); a request without a live token is denied, and the run's
@@ -20,6 +20,7 @@ REJECTED = set()  # run ids whose plan was rejected: never auto-allowed afterwar
 TOKENS = {}  # token -> context of the claude run it was given to, while that run goes on
 SERVER = None  # the listening asyncio server
 PORT = None  # its port on 127.0.0.1
+ASK = None  # async (request) -> answer, set by serve(): what the SDK engine asks instead of the socket
 CANCELLED = object()
 DENY_OTHER = "이 채널에서는 건별 권한 승인을 받을 수 없음. 허용된 도구만 써서 진행하거나 사용자에게 글로 요청할 것."
 LABEL = 75  # Slack limit for button and option text
@@ -226,7 +227,13 @@ def release(token):
 
 async def serve(client, render, look=None, noted=None):
     """Listen on 127.0.0.1, on a free port. look(request) gives the Slack username and icon to post with."""
-    global SERVER, PORT
+    global SERVER, PORT, ASK
+
+    async def ask(request):
+        """One request of a run on the SDK (no socket): the same decision as for the permission server's."""
+        return await decide(client, request, render, look(request) if look else None, noted)
+
+    ASK = ask
 
     async def connection(reader, writer):
         try:

@@ -1,13 +1,10 @@
 # Optional. Copy to ~/.agent-dashboard/config.yaml (or $AGENT_DASHBOARD_HOME/config.yaml) and edit.
 # Every key has a default; without this file the dashboard starts with the defaults below.
 
-# Slack front only: member IDs allowed to give orders (profile > more > Copy member ID)
-# allowed_users:
-#   - U0000000000
-
 # claude_bin: claude                  # default: the claude found on PATH
 # claude_bin: [node, "C:/Users/me/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/cli.js"]
 #                                     # a command list; on Windows use it (or claude.exe) instead of npm's claude.cmd, which breaks multi-line arguments
+# claude_engine: sdk                  # sdk (default): Claude Agent SDK, one open session per agent. cli: claude -p per turn (also used when claude_bin is a command list)
 # log_dir: ~/.agent-dashboard/logs
 # work_dir: ~/.agent-dashboard/work
 # default_cwd: ~/projects             # work folder for topics without their own (default: one folder per role under work_dir)
@@ -20,7 +17,6 @@
 max_rounds: 10          # handoff steps per user message
 # lead: planner          # agent that answers unaddressed messages first (default: the one marked lead in agents.json)
 router_model: haiku     # picks the agent in channels that do not include the lead
-stream_interval_sec: 3  # how often a streaming answer is refreshed
 # summary_agents: [developer]  # web: these agents' running turns are shown as a short summary (default: those marked summary)
 summary_model: haiku    # model that writes the summary
 summary_interval_sec: 20  # how often the summary is refreshed (skipped when nothing new happened)

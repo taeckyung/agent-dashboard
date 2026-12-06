@@ -8,6 +8,7 @@ import datetime as dt
 import functools
 import hashlib
 import html
+import json
 import re
 import time
 from pathlib import Path
@@ -30,7 +31,6 @@ WEEKDAYS = "월화수목금토일"
 JS_VERSION = hashlib.sha256((Path(__file__).resolve().parent / "app.js").read_bytes()).hexdigest()[:12]  # a tab that runs another app.js loads itself again (app.js)
 GRIP = lambda: f'<div class="grip" title="{tr("끌어서 폭 조절, 더블클릭하면 기본 폭")}"></div>'  # the edge between the talk and the panel: app.js drags it
 LABELS = {}  # topic (log folder) -> shown name; web.py sets it before a page is drawn
-SLACK_IMPORT = False  # web.py sets it: the import page is offered only where a Slack bot's state exists
 USAGE = ""  # the plan usage, as /usage words it; web.py refreshes it on its own clock
 USAGE_ROW = re.compile(r"^(.*?)\s*(\d{1,3})%$")
 
@@ -154,7 +154,7 @@ def new_session(topic):
 
 def settings_head(current):
     """The heading of the settings pane: its parts as tabs, the current one marked."""
-    parts = [("/settings", "일반"), ("/roles", "역할"), ("/skills", "스킬"), *([("/import", "Slack에서 가져오기")] if SLACK_IMPORT else [])]
+    parts = [("/settings", "일반"), ("/roles", "역할"), ("/skills", "스킬")]
     close = f'<a class="x close" href="/" title="{tr("닫기")}" aria-label="{tr("닫기")}">×</a>'
     return head("", tr("설정"), pill=close, tabs="".join(f'<a class="tab{" on" if path == current else ""}" href="{path}">{esc(tr(name))}</a>' for path, name in parts))
 
@@ -468,11 +468,10 @@ def memory_html(topic, items):
     return f'<h2>{tr("메모리")}</h2>' + (rows or f'<p class="hint">{tr("저장된 메모리 없음")}</p>')
 
 
-def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, slack_sessions, notes=(), memory=(), instructions=""):
+def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, notes=(), memory=(), instructions=""):
     """Agents, work folder, instructions and memory of a topic, and the two-step delete."""
     count = sum(t["channel"] == topic for t in threads)  # archived sessions move with the topic too
     boxes = "".join(f'<label><input type="checkbox" name="agents" value="{esc(a)}"{" checked" if a in members else ""}> {esc(a)}</label>' for a in agents)
-    slack = f" {tr('이 중')} {slack_sessions}{tr('개는 Slack에서 시작한 세션: Slack에서 이어 쓰면 같은 이름의 폴더가 새로 생김.')}" if slack_sessions else ""
     at = topics.index(topic) if topic in topics else 0
     place = (
         f'<h2>{tr("이름")}</h2><form class="line" method="post" action="/c/{quote(topic)}/rename"><input name="label" size="30" maxlength="40" value="{esc(label(topic))}">'
@@ -489,7 +488,7 @@ def render_settings(topic, threads, topics, agents, members, cwd, default_cwd, s
         + f'<h2>{tr("주제 지시문")}</h2><form class="skillform" method="post" action="/c/{quote(topic)}/instructions"><textarea name="text" rows="6">{esc(instructions)}</textarea><button class="btn">{tr("저장")}</button></form>'
         + memory_html(topic, memory)
         + f'<h2>{tr("주제 지우기")}</h2><form method="post" action="/c/{quote(topic)}/delete">'
-        f'<p class="hint">{tr("세션")} {count}{tr("개의 기록을 보관 폴더(logs/_archive)로 옮김. 파일은 삭제하지 않음.")}{slack}</p>'
+        f'<p class="hint">{tr("세션")} {count}{tr("개의 기록을 보관 폴더(logs/_archive)로 옮김. 파일은 삭제하지 않음.")}</p>'
         f'<div class="line"><label><input type="checkbox" name="confirm" value="{esc(topic)}" required> {esc(label(topic))} {tr("주제를 지우는 데 동의")}</label>'
         f'<button class="btn danger">{tr("지우기")}</button></div></form>'
     )
@@ -522,46 +521,33 @@ def render_skills(threads, topics, made, editing=None, notes=(), draft=None):
     return page(tr("스킬"), "main", [side(threads, topics), main])
 
 
-def render_import(threads, topics, rows, settings, unmatched, result=None):
-    """Bringing the Slack bot's sessions over. rows: topic -> counts of what would come and what stays, with the reason."""
-    table = "".join(
-        f'<tr><td># {esc(label(topic))}</td><td>{count.get("가져옴", 0)}</td><td>{esc(", ".join(f"{tr(why)} {n}" for why, n in count.items() if why != "가져옴") or tr("없음"))}</td></tr>'
-        for topic, count in rows.items()
-    )
-    coming = sum(count.get("가져옴", 0) for count in rows.values())
-    wanted = "".join(
-        f'<li># {esc(label(topic))}: {esc(", ".join(filter(None, [tr("에이전트") + " " + " · ".join(w["agents"]) if w["agents"] else "", tr("작업 폴더") + " " + w["cwd"] if w["cwd"] else ""])))}</li>'
-        for topic, w in settings.items() if w["agents"] or w["cwd"]
-    )
-    done = ""
-    if result:
-        took = sum(count.get("가져옴", 0) for count in result["topics"].values())
-        fresh = f' {tr("그중 에이전트 세션")} {result["dropped"]}{tr("개는 다른 폴더에서 돈 것이라 이어받지 못함: 그 에이전트는 다음 턴에 대화 기록 전체를 다시 받음.")}' if result["dropped"] else ""
-        done = f'<p class="ok">{esc(result["at"])}{tr("에 세션")} {took}{tr("개를 가져옴.")}{fresh}</p>'
-    body = (
-        f'{done}<p>{tr("Slack 봇이 가진 세션을 이 창구로 복사함. 가져온 세션은 에이전트가 이전 대화를 기억한 채로 여기서 이어지고, 옮기기와 지우기도 여기서 만든 세션과 같아짐.")}</p>'
-        f'<table class="plain"><thead><tr><th>{tr("주제")}</th><th>{tr("가져올 세션")}</th><th>{tr("남는 세션")}</th></tr></thead><tbody>{table}</tbody></table>'
-        + (f'<h2>{tr("함께 옮기는 주제 설정")}</h2><ul>{wanted}</ul>' if wanted else "")
-        + (f'<p class="hint">{tr("이름을 찾지 못한 Slack 채널")} {len(unmatched)}{tr("개의 설정은 옮기지 않음.")}</p>' if unmatched else "")
-        + f'<form method="post" action="/import"><button class="btn pri"{"" if coming else " disabled"}>{tr("세션")} {coming}{tr("개 가져오기")}</button></form>'
-        f'<p class="hint">{tr("여러 번 눌러도 됨. 여기서 이미 이어 쓴 세션은 덮어쓰지 않음. Slack의 기록은 건드리지 않음.")} '
-        f'{tr("가져온 뒤에는 그 세션을 여기서만 이어 쓸 것: Slack에서도 이어 쓰면 기록이 둘로 갈라짐.")}</p>'
-    )
-    main = f'<div class="main">{settings_head("/import")}<div class="scroll pad">{body}</div></div>'
-    return page(tr("Slack에서 가져오기"), "main", [side(threads, topics), main])
+TODO_MARKS = {"completed": "☑", "in_progress": "▶", "pending": "☐"}
+
+
+def todo_list(raw):
+    """The checklist of a TodoWrite call (its input as stored): one line per task, done or not. "" when it holds none."""
+    try:
+        todos = json.loads(raw).get("todos") if isinstance(raw, str) else raw.get("todos")
+    except (ValueError, AttributeError):
+        return ""
+    rows = [f'<li class="{esc(todo.get("status"))}">{TODO_MARKS.get(todo.get("status"), "☐")} {esc(todo.get("content"))}</li>' for todo in todos or [] if isinstance(todo, dict)]
+    return f'<ul class="todo">{"".join(rows)}</ul>' if rows else ""
 
 
 def steps_html(steps):
-    """The thoughts and tool calls behind a reply: one folded line each, the result inside."""
+    """The thoughts and tool calls behind a reply: one folded line each, the result inside. A TodoWrite call is its checklist."""
     rows = []
     for step in steps:
+        if step.get("name") == "TodoWrite" and (checklist := todo_list(step.get("input", ""))):
+            rows.append(checklist)
+            continue
         if step.get("type") == "thought":
             name, line, more = tr("생각"), one_line(step.get("text", "")), step.get("text", "")
         elif step.get("type") == "permission":
             name, line, more = tr("권한"), f'{step.get("name")}: {step.get("text")}', ""
         else:
             result = f'\n→ {"(" + tr("오류") + ") " if step.get("failed") else ""}{step["result"]}' if step.get("result") is not None else ""
-            name, line, more = step.get("name"), " ".join(str(step.get("input", "")).split())[:160], f'{step.get("input", "")}{result}'
+            name, line, more = ("↳ " if step.get("sub") else "") + str(step.get("name")), " ".join(str(step.get("input", "")).split())[:160], f'{step.get("input", "")}{result}'
         fold = f'<pre class="out">{esc(more)}</pre>' if more else ""
         rows.append(f'<details class="step"><summary><b>{esc(name)}</b> {esc(line)}</summary>{fold}</details>')
     return "".join(rows)
@@ -844,7 +830,7 @@ def render_session(thread, threads, topics, view=None, tab="talk", models=(), ef
             answering = next((item for item in thread["pending"] if item.get("key") and item["key"] == answer), None)
             body += f'<span id="say"></span>{composer(url + "/say", tr("답하거나 이어서 지시"), answering=answering)}'
         else:
-            body += f'<p class="hint readonly">{tr("아직 Slack 쪽에 있는 세션이라 여기서는 읽기만 됨.")} <a class="link" href="/import">{tr("Slack에서 가져오기")}</a>{tr("를 하면 여기서 이어 쓸 수 있음.")}</p>'
+            body += f'<p class="hint readonly">{tr("이전 Slack 기록이라 여기서는 읽기만 됨.")}</p>'
     columns = [side(threads, topics, thread["channel"], thread["id"]), f'<div class="main">{session_head(thread, view, tab)}{body}</div>']
     if shown and tab == "talk":
         columns.append(file_pane(thread, shown, text, url))

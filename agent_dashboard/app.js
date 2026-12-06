@@ -696,6 +696,7 @@
       { label: tr("ctx_view_raw"), run: () => go(`${path}?m=${index}`) },
       { label: tr("ctx_copy_raw"), run: () => copied(text !== null ? copyText(text) : raw.then(copyText)) },
       ...(msg.dataset.web ? [{ label: tr("ctx_branch"), run: branch }] : []),
+      ...(msg.querySelector("form.editform") ? [{ label: tr("ctx_rewind_files"), run: () => settle(path + "/rewind-files", { index }) }] : []),
       ...(msg.querySelector("form.editform") ? [{ label: tr("ctx_edit"), run: () => editing(document.querySelector(`#thread .msg[data-i="${index}"]`) || msg, true) }] : []),
     ];
   }

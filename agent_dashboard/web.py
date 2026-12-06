@@ -2,7 +2,7 @@
 
 Run:  agent-dashboard serve
 web_engine.py runs the agents, board.py draws the pages, this file is the HTTP server between them.
-Sessions started in Slack are shown read-only: their agent sessions live in the Slack bot.
+Sessions of old Slack logs are shown read-only.
 Without a password (agent-dashboard password) it listens on 127.0.0.1 only and asks no login. With one it also
 listens on the Tailscale address (or the --host addresses), and every page needs the session cookie (auth.py).
 """
@@ -31,10 +31,10 @@ from . import artifacts
 from . import board
 from . import engine as core
 from . import memory
+from . import sdk_engine
 from . import pages
 from . import push
 from . import skills
-from .slack import slack_import
 from . import web_manage as manage
 from . import web_engine as engine
 from . import store
@@ -52,8 +52,7 @@ INLINE = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf
 CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; manifest-src 'self'; connect-src 'self'; img-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
 PDF_CSP = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; base-uri 'none'"  # a PDF is no page: sent as application/pdf with nosniff
 LIVE_WAIT, LIVE_STEP = 25, 0.3  # seconds a browser's question "anything new?" is held, and how often the answer is looked up
-POSTED = ("/say", "/stop", "/act", "/set", "/compact", "/rename", "/archive", "/dismiss", "/reopen", "/star", "/move", "/branch", "/edit", "/btw-close")  # actions of a session that change something
-IMPORTED = {}  # 'last': what the last import from Slack did, for its page
+POSTED = ("/say", "/stop", "/act", "/set", "/compact", "/rename", "/archive", "/dismiss", "/reopen", "/star", "/move", "/branch", "/edit", "/rewind-files", "/btw-close")  # actions of a session that change something
 PUSH_PAGES = {  # path -> (code, data, content type): what the installed app and its notifications need
     "/manifest.webmanifest": lambda: (200, json.dumps(push.MANIFEST, ensure_ascii=False), "application/manifest+json; charset=utf-8"),
     "/sw.js": lambda: (200, push.WORKER, "text/javascript; charset=utf-8"),
@@ -208,7 +207,6 @@ class Handler(BaseHTTPRequestHandler):
         if first and store.SETUP_DONE:
             return self.send(303, "", location="/settings") if fields is None else self.send(403, "forbidden")
         status = claude_status()
-        pages.SLACK_IMPORT = slack_import.available()
         side = "" if first else pages.side(self.threads(), engine.topics())  # the form in the right-hand pane, the sidebar to go elsewhere
         if fields is None:
             return self.send(200, setup_pages.render(status, first, side=side))
@@ -223,7 +221,6 @@ class Handler(BaseHTTPRequestHandler):
     def roles_page(self, fields=None):
         """/roles: the agents and their form. POST /roles saves one; POST /roles/<name>/delete removes one."""
         path = unquote(urlsplit(self.path).path)
-        pages.SLACK_IMPORT = slack_import.available()
         if fields is None:
             editing = (parse_qs(urlsplit(self.path).query).get("edit") or [None])[0]
             return self.send(200, setup_pages.render_roles(editing if editing in AGENTS else None, side=pages.side(self.threads(), engine.topics())))
@@ -267,8 +264,7 @@ class Handler(BaseHTTPRequestHandler):
         return board.scan(web=engine.web_threads(), asking=engine.asking(), meta=engine.meta())
 
     def topic_page(self, name, notes=()):
-        slack = len(engine.slack_logs(name))
-        self.send(200, pages.render_settings(name, self.threads(), engine.topics(), list(AGENTS), core.members_of(name), STATE["cwd"].get(name), store.DEFAULT_CWD, slack, notes, memory.items(name), memory.instructions(name)))
+        self.send(200, pages.render_settings(name, self.threads(), engine.topics(), list(AGENTS), core.members_of(name), STATE["cwd"].get(name), store.DEFAULT_CWD, notes, memory.items(name), memory.instructions(name)))
 
     def send_file(self, found, number, framed=False):
         """A file an agent uploaded in this session, by its number in the session's list. No path comes from the request.
@@ -295,11 +291,6 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             return self.send(404, "not found")
         self.send(200, data, "image/png")
-
-    def import_page(self):
-        """What bringing the Slack bot's sessions over would do, and what the last run did."""
-        planned = slack_import.plan()
-        self.send(200, pages.render_import(self.threads(), engine.topics(), slack_import.summary(planned), planned["settings"], planned["unmatched"], IMPORTED.get("last")))
 
     def skills_page(self, edit="", notes=(), draft=None):
         found = skills.read(edit) if edit else None
@@ -346,7 +337,6 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/roles":
             return self.roles_page()
         pages.LABELS = dict(engine.G["names"])
-        pages.SLACK_IMPORT = slack_import.available()
         query = parse_qs(url.query)
         one = lambda key, default="": (query.get(key) or [default])[0]
         if url.path == "/":
@@ -357,8 +347,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"commands": skills.catalog(), "agents": [*AGENTS, "all" if store.LANG == "en" else "모두"]}, ensure_ascii=False), "application/json; charset=utf-8")
         if url.path == "/skills":
             return self.skills_page(one("edit"))
-        if url.path == "/import":
-            return self.import_page() if slack_import.available() else self.send(404, "not found")
         if url.path in PUSH_PAGES:  # on the public door too, behind the login checked in ours()
             return self.send(*PUSH_PAGES[url.path]())
         if url.path == "/app.js":
@@ -493,7 +481,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/roles" or path.startswith("/roles/"):
             return self.roles_page(fields)
         pages.LABELS = dict(engine.G["names"])
-        pages.SLACK_IMPORT = slack_import.available()
         one = lambda key: (fields.get(key) or [""])[0]
         text = ("/plan " if one("plan") and one("text") else "") + one("text")
         if path == "/new":
@@ -506,9 +493,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.post_push(path, one)
         if path == "/skills" or path.startswith("/skills/"):
             return self.post_skill(path, one)
-        if path == "/import" and slack_import.available():
-            IMPORTED["last"] = on_loop(slack_import.run())
-            return self.send(303, "", location="/import")
         if path == "/order":  # the topics as the user dragged them
             on_loop(engine.set_order(fields.get("topic") or []))
             return self.send(303, "", location="/")
@@ -520,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
         if name:
             return self.post_topic(name, action, fields, one)
         found, action = self.thread()
-        if found and action in ("/rename", "/archive"):  # kept by this workplace: these work for Slack's sessions too
+        if found and action in ("/rename", "/archive"):  # kept by this workplace: these work for the sessions of old Slack logs too
             on_loop(engine.set_title(found["id"], one("title")) if action == "/rename" else engine.set_archived(found["id"], bool(one("keep"))))
             return self.send(303, "", location=found["url"] + "?tab=set")
         if found and action == "/star":
@@ -544,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
         if found and found["web"] and action == "/btw-close":
             on_loop(engine.close_btw(found["id"]))
             return self.send(303, "", location=found["url"])
-        if not found or not found["web"] or action not in ("/say", "/stop", "/act", "/set", "/compact", "/branch", "/edit"):  # Slack's threads are read-only here
+        if not found or not found["web"] or action not in ("/say", "/stop", "/act", "/set", "/compact", "/branch", "/edit", "/rewind-files"):  # the threads of old Slack logs are read-only here
             return self.send(404, "not found")
         if action in ("/branch", "/edit"):
             return self.rewind(found, action, one)
@@ -566,6 +550,10 @@ class Handler(BaseHTTPRequestHandler):
             on_loop(engine.set_options(found["id"], one("model"), one("effort")))
         elif action == "/compact":
             on_loop(engine.compact(found["id"], found["channel"], one("agent")))
+        elif action == "/rewind-files":
+            index = int(one("index")) if one("index").isdigit() else -1
+            if 0 <= index < len(found["entries"]) and found["entries"][index]["speaker"] == engine.USER:
+                on_loop(engine.rewind_files(found["id"], found["channel"], index))
         elif text and one("interrupt") and not asked and not skills.kind(text.removeprefix("/plan ")):  # a '/command' or '/skill' runs beside the work, as it always did
             on_loop(engine.interrupt(found["id"], found["channel"], text, files))
         elif text:
@@ -721,5 +709,8 @@ async def main(port=PORT, hosts=()):
     asyncio.create_task(look_at_claude())  # so the first look at /settings does not wait for it
     print("web on " + " and ".join(f"http://{a}:{port}" for a in addresses) + (f" {note}" if note else ""), flush=True)
     print(f"public door for {access.HOST} on 127.0.0.1:{access.PORT}, login required" if access.ready() else "public door closed (config.yaml: public)", flush=True)
-    await asyncio.Event().wait()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await sdk_engine.close_all()  # the open Claude sessions end with the service
 

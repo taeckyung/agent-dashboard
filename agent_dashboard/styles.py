@@ -123,6 +123,28 @@ button { font:inherit; cursor:pointer; }
 .tabs .right .set { border-left:1px solid var(--line); padding-left:10px; }
 .skillform label > input:only-child { margin-left:0; }  /* a field under its heading, with no words before it */
 .skillform .line.savebar { position:sticky; bottom:0; margin:16px 0 0; padding:10px 0; background:var(--bg); border-top:1px solid var(--line); }
+.sets { max-width:640px; }  /* the general settings: boxed groups, each field under its name */
+.sets .card { border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin:0 0 14px; }
+.sets .card h2 { margin:18px 0 6px; }
+.sets .card h2:first-child { margin-top:0; }
+.sets .card label:not(.line) { display:block; margin:10px 0 0; }
+.sets .card label > input:not([type=checkbox]) { display:block; width:100%; margin:6px 0 0; }
+.sets .card label > select { display:block; margin:6px 0 0; }
+.sets .card input[type=password] { font:inherit; font-size:14px; padding:6px 10px; border:1px solid var(--field); border-radius:7px; background:var(--bg); color:var(--ink); }
+.sets .card select { width:auto; min-width:180px; }
+.sets .card .line { margin:12px 0 0; }
+.sets .line.savebar { margin:0; padding:12px 0; border-top:0; }
+.sets .role .t { display:flex; align-items:baseline; gap:10px; }
+.sets .role .lead { font-size:12px; color:var(--accent); }
+.sets .role .acts { margin-left:auto; display:flex; gap:14px; align-items:baseline; }
+.sets .role .acts a { color:var(--accent); font-size:13px; }
+.sets .role .acts .btn { padding:0; font-size:13px; color:var(--soft); }
+.sets .role .s { margin-top:6px; font-size:13.5px; color:var(--mid); }
+.sets .role .m { margin-top:4px; font-size:12.5px; color:var(--soft); overflow-wrap:anywhere; }
+.sets .card fieldset { border:0; padding:0; margin:0; }
+.sets .card legend { padding:0; font-size:13px; color:var(--mid); }
+.sets .card textarea { max-width:none; }
+.pad.sets { max-width:680px; padding-bottom:0; box-sizing:border-box; }
 .tabs { display:flex; gap:20px; margin-top:8px; min-height:12px; }
 .tab { padding:4px 0 8px; font-size:14px; color:var(--soft); border-bottom:2px solid transparent; white-space:nowrap; }
 .tab.on { color:var(--ink); font-weight:700; border-color:var(--ink); }
@@ -197,6 +219,9 @@ label { font-size:13px; color:var(--mid); }
 .step > summary::before { content:"▸ "; }
 .step[open] > summary::before { content:"▾ "; }
 .step b { color:var(--mid); font-weight:600; }
+.todo { list-style:none; margin:4px 0; padding:0; font-size:13px; line-height:1.7; }
+.todo .completed { color:var(--soft); text-decoration:line-through; }
+.todo .in_progress { font-weight:600; }
 .out { font:12px/1.6 var(--mono); color:var(--soft); border-left:2px solid var(--line); margin:2px 0 6px 5px; padding-left:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow-y:auto; }
 .box { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:8px 20px 8px 66px; }
 .box.need { border-color:var(--accent); background:var(--accent-bg); }

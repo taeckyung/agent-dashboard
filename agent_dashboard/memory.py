@@ -11,12 +11,15 @@ import shutil
 from pathlib import Path
 
 from . import store
+from .i18n import t
 from .store import BASE
 
 MEMORY_DIR = BASE / "memory"
 ARCHIVE = "_archive"  # memories of deleted topics are moved here, never removed
 INSTRUCTIONS = MEMORY_DIR / "_instructions"  # one file per topic: what every agent of the topic is told on each run
 INSTRUCTIONS_LIMIT = 4000  # characters kept of a topic's instructions
+TIDY_LIMIT = 15  # memory files (the index not counted) a topic keeps before the planner is told to propose tidying them
+TIDY_TOLD = set()  # (topic, thread) already told: the note comes once per thread
 SLUG_RE = re.compile(r"[^a-z0-9]+")
 ITEM_RE = re.compile(r"[^/\\.][^/\\]*\.md")  # a file right in the folder; no path, no hidden file
 
@@ -114,6 +117,20 @@ def set_instructions(topic, text, keep=False):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text + "\n", encoding="utf-8")
+
+
+def tidy_note(topic, thread):
+    """The note for the planner when the topic has more than TIDY_LIMIT memory files, once per thread; "" otherwise."""
+    count = sum(1 for name, _ in items(topic) if name != "MEMORY.md")
+    if count <= TIDY_LIMIT or (topic, thread) in TIDY_TOLD:
+        return ""
+    TIDY_TOLD.add((topic, thread))
+    return t(
+        "이 주제의 메모리가 {count}개로 {limit}개를 넘었다. 이번 답변에서 정리안을 제안한다: "
+        "비슷한 메모리는 합치고 요약하고(날짜, 사용자 발언, 이유는 남긴다), 이 주제와 무관한 일반 메모리는 '아무거나' 주제로 옮긴다. "
+        "정리안은 표로 보이고 ASK 줄로 승인을 받는다. 승인 전에는 메모리 파일을 바꾸거나 지우지 않는다.",
+        count=count, limit=TIDY_LIMIT,
+    )
 
 
 def archive(topic):

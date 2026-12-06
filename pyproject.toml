@@ -13,12 +13,7 @@ dependencies = [
     "pyyaml>=6",
     "psutil>=5.9",
     "pywebpush>=2",
-]
-
-[project.optional-dependencies]
-slack = [
-    "slack-bolt>=1.18",
-    "aiohttp>=3.9",
+    "claude-agent-sdk>=0.2.190,<0.3",
 ]
 
 [dependency-groups]

@@ -33,7 +33,7 @@ async def move(thread, topic):
     """
     source = engine.G["threads"].get(thread)
     if source is None:
-        return t("아직 Slack 쪽에 있는 세션이라 옮길 수 없음. 사이드바 아래 'Slack에서 가져오기'로 먼저 가져올 것."), False
+        return t("이전 Slack 기록이라 옮길 수 없음."), False
     if topic not in engine.topics() or topic == source:
         return t("옮길 주제가 없거나 지금 주제와 같음."), False
     if core.busy(thread) or any(card["thread"] == thread for card in engine.CARDS.values()):

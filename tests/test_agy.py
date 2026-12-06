@@ -42,7 +42,7 @@ os.environ["FAKE_LOG"] = str(ROOT / "claude_calls.jsonl")
 AGY_BIN = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
 (ROOT / "yaml.py").write_text("import json\nsafe_load = json.loads\n")
 agents = {"기획자": {"tools": "Read"}, "개발자": {"tools": "Read,Write"}, "작가": {"tools": "Read"}}
-config = {"language": "ko", "lead": "기획자", "log_dir": str(ROOT / "logs"), "work_dir": str(ROOT / "work"), "stream_interval_sec": 0, "claude_bin": str(fake), "agy_bin": AGY_BIN, "router": False, "agents": agents}
+config = {"language": "ko", "lead": "기획자", "log_dir": str(ROOT / "logs"), "work_dir": str(ROOT / "work"), "stream_interval_sec": 0, "claude_bin": str(fake), "claude_engine": "cli", "agy_bin": AGY_BIN, "router": False, "agents": agents}
 (ROOT / "config.yaml").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 os.environ["AGENT_DASHBOARD_HOME"] = str(ROOT)
 sys.path.insert(0, str(SRC))
@@ -342,6 +342,19 @@ elif mode == "hang":
 
 
 # --- real agy turns --------------------------------------------------------------------------------------------------
+def live_updater(client, channel, thread, ts, look):  # what web_engine sets: the turn's progress callback, the messages it sent, a heartbeat
+    async def progress(text, tool, status=None):
+        pass
+
+    async def heartbeat():
+        await asyncio.sleep(3600)
+
+    return progress, [ts], heartbeat
+
+
+engine.live_updater = live_updater
+
+
 class FakeClient:
     def __init__(self):
         self.msgs, self.n = {}, 0

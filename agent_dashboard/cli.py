@@ -1,4 +1,4 @@
-"""Command line: agent-dashboard serve | password | service | update | uninstall | slack."""
+"""Command line: agent-dashboard serve | password | service | update | uninstall."""
 
 import argparse
 import asyncio
@@ -81,20 +81,6 @@ def password(args):
     print(f"Password set in {auth.FILE}. Sessions signed in before are ended; restart the server to listen beyond 127.0.0.1.")
 
 
-def slack(args):
-    try:
-        import slack_bolt  # noqa: F401
-    except ImportError:
-        sys.exit(f"The Slack front needs two more packages in this program's venv: {sys.executable} -m pip install slack-bolt aiohttp")
-    from . import store
-
-    if not store.ALLOWED_USERS:
-        sys.exit(f"Set allowed_users (Slack member IDs) in {store.CONFIG_FILE} before starting the Slack front.")
-    from .slack import bot
-
-    asyncio.run(bot.main())
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="agent-dashboard")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -131,7 +117,6 @@ def main(argv=None):
         cmd.add_argument("--root", help=argparse.SUPPRESS)
         cmd.set_defaults(func=func)
     commands.add_parser("password", help="set the login password (read from stdin when not a terminal)").set_defaults(func=password)
-    commands.add_parser("slack", help="start the Slack front (needs the slack extra)").set_defaults(func=slack)
     args = parser.parse_args(argv)
     utf8_output()
     args.func(args)

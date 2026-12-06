@@ -106,7 +106,8 @@ You do not edit any file by hand. Push notification keys are made on the first s
 | `agent-dashboard password` | Set or change the login password |
 | `agent-dashboard update` | Install again from the same source and restart (see Update and remove) |
 | `agent-dashboard uninstall` | Remove the service and the program, keep the data |
-| `agent-dashboard slack` | Start the optional Slack front (see below) |
+
+Claude turns run on the Claude Agent SDK: each agent keeps one open Claude Code session per conversation (background tasks, interrupts and `/rewind` work), on your `claude` login. `claude_engine: cli` in `config.yaml` goes back to one `claude -p` process per turn.
 
 ## Using it
 
@@ -157,23 +158,6 @@ Everything lives in `~/.agent-dashboard`. With the dedicated account that is `/h
 The setup page covers what most installs need. `config.yaml` holds the rest: handoff limits, the router and summary models, spending caps per agent turn, extra folders the agents may show files from, and the `public` block for Cloudflare Access. Copy [config.example.yaml](config.example.yaml) to `~/.agent-dashboard/config.yaml` and edit it. Every key has a default.
 
 Values saved from the web pages win over the same keys in `config.yaml`. A field left empty on `/settings` falls back to the `config.yaml` value.
-
-</details>
-
-<details>
-<summary>Slack front (optional)</summary>
-
-The same agents can also answer in Slack channels. This part is Korean only in v0.1.
-
-```bash
-export SLACK_BOT_TOKEN=xoxb-...
-export SLACK_APP_TOKEN=xapp-...
-agent-dashboard slack
-```
-
-The Slack front needs two more packages (`slack-bolt`, `aiohttp`). When they are missing, `agent-dashboard slack` prints the command that adds them to the program's venv.
-
-Create the Slack app from `deploy/slack-manifest.yaml`, and list the member IDs allowed to give orders under `allowed_users` in `config.yaml`. The command exits with a message if either is missing.
 
 </details>
 

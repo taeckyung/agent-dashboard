@@ -17,6 +17,7 @@ import traceback
 from pathlib import Path
 
 from . import approvals
+from . import sdk_run
 from . import artifacts
 from . import memory
 from . import board
@@ -36,7 +37,6 @@ ARCHIVE = "_archive"  # deleted topics are moved here, never removed
 STEP_LIMIT = 2000  # characters kept of one thought, tool input or tool result
 ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 WRITERS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path", "write_file": "Path", "edit_file": "Path"}  # tool -> the input that names its file (the last two: agy's)
-SLACK_QUIET_HOURS = 24  # a topic whose Slack sessions were written to more recently than this is not deleted
 SECRET_RE = re.compile(  # file names never offered as artifacts, whatever folder they are in
     r"(^\.?env(\..*)?$|\.(pem|key|p12|pfx|jks|keystore|kdbx|asc|gpg)$|^id_[a-z0-9]+$|credential|secret|passw(or)?d|(^|[._-])tokens?([._-]|$)|wallet|cookies?\.)", re.IGNORECASE
 )
@@ -126,13 +126,14 @@ def cut(value):
 
 
 def steps_of(event):
-    """Trace items of one stream-json event of the main agent."""
-    if event.get("parent_tool_use_id") or event.get("type") not in ("assistant", "user"):
+    """Trace items of one stream-json event of the main agent. A subagent's tool calls and results are marked "sub"; its thoughts are left out."""
+    sub = bool(event.get("parent_tool_use_id"))
+    if event.get("type") not in ("assistant", "user"):
         return []
     content = (event.get("message") or {}).get("content")
     items = []
     for block in content if isinstance(content, list) else []:
-        if block.get("type") == "thinking" and block.get("thinking"):
+        if block.get("type") == "thinking" and block.get("thinking") and not sub:
             items.append({"type": "thought", "text": cut(block["thinking"])})
         elif block.get("type") == "tool_use":
             given = block.get("input") if isinstance(block.get("input"), dict) else {}
@@ -140,7 +141,7 @@ def steps_of(event):
             items.append({"type": "tool", "id": block.get("id"), "name": block.get("name"), "input": cut(given), **({"path": wrote} if isinstance(wrote, str) else {})})
         elif block.get("type") == "tool_result":
             items.append({"type": "result", "id": block.get("tool_use_id"), "text": cut(block.get("content") or ""), "error": bool(block.get("is_error"))})
-    return items
+    return [{**item, "sub": True} for item in items] if sub else items
 
 
 class Traced:
@@ -166,6 +167,8 @@ class Traced:
                     self.started()
                 for item in steps_of(event):
                     trace(topic, thread, {"agent": agent, **item})
+                    if item.get("sub"):  # shown among the steps, but not summarized and no file offered
+                        continue
                     if store.base(agent) in store.SUMMARY_AGENTS:
                         summary.feed(thread, agent, item)
                     if item.get("path"):
@@ -500,7 +503,7 @@ async def press(thread, ts, pressed, checks):
 
 
 def save_attachments(thread, files):
-    """Save uploaded files under INBOX/thread, as slack/bot.py save_files does. files: (name, bytes). Returns (paths, notes)."""
+    """Save uploaded files under INBOX/thread. files: (name, bytes). Returns (paths, notes)."""
     saved, failed = [], []
     for name, data in files:
         name = Path(name or "file").name
@@ -536,7 +539,7 @@ def followers(thread, stops):
 
 
 async def say(thread, topic, text, answers=None, attached=()):
-    """One message of the user: the same steps as slack/bot.py handle() takes for a Slack message."""
+    """One message of the user."""
     try:
         plan = PLAN_RE.fullmatch(text)
         body = plan.group(1).strip() if plan else text
@@ -658,6 +661,11 @@ def halt(thread, name):
     if (thread, name) in PROCS:
         runner.kill(PROCS[(thread, name)])
     return True
+
+
+async def rewind_files(thread, topic, index):
+    """The files of the thread back to before message index of the user: what came of it is a note on the page."""
+    note(thread, t("진행 중인 작업이 있음. 끝난 뒤 다시 시도할 것.") if working(thread) else await sdk_run.rewind_files(thread, topic, index))
 
 
 async def gone(thread, name):
@@ -797,20 +805,12 @@ async def create_topic(name):
     return True
 
 
-def slack_logs(name):
-    """Logs of a topic that the Slack bot writes: the sessions not started here."""
-    return [log for log in (LOG_DIR / name).glob("*.md") if log.stem[11:] not in G["threads"]]
-
-
 async def delete_topic(name):
     """Move the topic's logs to the archive folder. Returns a note when it cannot be done."""
     if name not in topics():
         return t("없는 주제")
     if any(core.busy(thread) for thread, topic in G["threads"].items() if topic == name):
         return t("진행 중인 세션이 있음. 중단한 뒤 다시 시도할 것.")
-    recent = time.time() - SLACK_QUIET_HOURS * 3600  # the Slack bot's live state cannot be read: recent writing stands for it
-    if any(log.stat().st_mtime > recent for log in slack_logs(name)):
-        return t("Slack에서 최근 {hours}시간 안에 쓴 세션이 있음. 지우면 그 기록이 둘로 갈라지므로 지금은 지울 수 없음.", hours=SLACK_QUIET_HOURS)
     target = LOG_DIR / ARCHIVE / f"{name}_{dt.datetime.now():%Y%m%d-%H%M%S}"
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(LOG_DIR / name), str(target))
@@ -972,4 +972,10 @@ async def start():
     async def noted(request, text):  # what the user chose belongs to the transcript the other agents read
         record(request["channel"], request["thread"], USER, text, ORDER)
 
+    def steps(channel, thread, agent, events):  # the tool calls of a reply written between turns
+        for event in events:
+            for item in steps_of(event):
+                trace(channel, thread, {"agent": agent, **item})
+
+    sdk_run.install(CLIENT, steps)
     return await approvals.serve(CLIENT, lambda text: [text], None, noted)

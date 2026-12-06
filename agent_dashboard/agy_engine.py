@@ -11,7 +11,7 @@ Not on agy: forking a session (/btw and /compact refuse a Gemini session), plan 
 import json
 import time
 
-from . import agy_hook, approvals, engine as core, memory, runner, store
+from . import agy_hook, approvals, engine as core, runner, store
 from .i18n import t
 
 
@@ -95,11 +95,10 @@ class Translated:
         return []
 
 
-def role_of(name, members, channel):
+def role_of(name, members, channel, thread=""):
     """The system prompt of a claude run, with the topic's instructions after it."""
     topic = core.topic_of(channel)
-    told = memory.instructions(topic) if topic else ""
-    return core.system_prompt(name, members) + (f"\n\n{t('이 주제의 지시문:')}\n{told}" if told else "")
+    return core.system_prompt(name, members) + core.topic_told(name, topic, thread)
 
 
 async def run_agy(name, prompt, members, session_id, cwd, progress, thread="", channel="", plan=False, tools=None, model=""):
@@ -132,7 +131,7 @@ async def run_agy(name, prompt, members, session_id, cwd, progress, thread="", c
     core.RUNNING.setdefault(thread, set()).add(proc)
     if thread in core.STOPPED:
         runner.kill(proc)
-    message = {"event": "user", "message": {"role": "user", "content": f"{role_of(name, members, channel)}\n\n---\n\n{prompt}"}}
+    message = {"event": "user", "message": {"role": "user", "content": f"{role_of(name, members, channel, thread)}\n\n---\n\n{prompt}"}}
     await runner.feed(proc.proc, json.dumps(message, ensure_ascii=False) + "\n")
     try:
         result, junk = await runner.read_stream(proc, progress)

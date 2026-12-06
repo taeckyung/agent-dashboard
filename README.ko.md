@@ -105,7 +105,8 @@ Python 3.12 이상만 있으면 나머지는 설치 스크립트가 준비한다
 | `agent-dashboard password` | 로그인 비밀번호 지정 또는 변경 |
 | `agent-dashboard update` | 같은 원본에서 다시 설치하고 재시작 (업데이트와 제거 참고) |
 | `agent-dashboard uninstall` | 서비스와 프로그램 제거, 데이터는 남김 |
-| `agent-dashboard slack` | 선택 기능인 Slack 프런트 시작 (아래 참고) |
+
+Claude 턴은 Claude Agent SDK로 돎. 에이전트마다 대화당 Claude Code 세션 하나를 열어 두고(백그라운드 작업, 중단, `/rewind` 사용 가능), `claude` 로그인을 그대로 씀. `config.yaml`에 `claude_engine: cli`를 쓰면 턴마다 `claude -p`를 띄우던 방식으로 돌아감.
 
 ## 사용법
 
@@ -156,23 +157,6 @@ Python 3.12 이상만 있으면 나머지는 설치 스크립트가 준비한다
 대부분의 설치는 설정 화면으로 충분하다. 나머지는 `config.yaml`에 적는다: 넘김 횟수 제한, 라우터와 요약 모델, 에이전트 턴당 비용 한도, 에이전트가 파일을 보여 줄 수 있는 추가 폴더, Cloudflare Access용 `public` 항목. [config.example.yaml](config.example.yaml)을 `~/.agent-dashboard/config.yaml`로 복사해 고친다. 모든 키에 기본값이 있다.
 
 같은 키는 웹 화면에서 저장한 값이 `config.yaml`보다 우선한다. `/settings`에서 칸을 비워 두면 `config.yaml` 값을 쓴다.
-
-</details>
-
-<details>
-<summary>Slack 프런트 (선택)</summary>
-
-같은 에이전트가 Slack 채널에서도 답하게 할 수 있다. v0.1에서 이 부분은 한국어만 지원한다.
-
-```bash
-export SLACK_BOT_TOKEN=xoxb-...
-export SLACK_APP_TOKEN=xapp-...
-agent-dashboard slack
-```
-
-Slack 프런트에는 패키지 두 개(`slack-bolt`, `aiohttp`)가 더 필요하다. 없으면 `agent-dashboard slack`이 프로그램의 venv에 추가하는 명령을 출력한다.
-
-Slack 앱은 `deploy/slack-manifest.yaml`로 만들고, 지시할 수 있는 사람의 멤버 ID를 `config.yaml`의 `allowed_users`에 적는다. 둘 중 하나가 없으면 명령은 안내 메시지를 내고 끝난다.
 
 </details>
 

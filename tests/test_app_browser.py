@@ -31,7 +31,6 @@ from agent_dashboard import setup_pages  # noqa: E402
 from agent_dashboard.i18n import js_words  # noqa: E402
 from agent_dashboard.styles import CSS  # noqa: E402
 
-pages.SLACK_IMPORT = True  # an install where the Slack front ran: the sidebar offers the import
 
 PATH = "/t/general/2026-11-29_1.1"
 failed = []

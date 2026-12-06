@@ -475,7 +475,7 @@ threading.Thread(target=CERTS.serve_forever, daemon=True).start()
 (ROOT / "yaml.py").write_text("import json\nsafe_load = json.loads\n")  # stand-in for PyYAML
 agents = {n: {"emoji": ":x:", "tools": "Read"} for n in NAMES[:3]} | {"정리": {"emoji": ":x:", "tools": "Read", "final": True}}
 config = {"allowed_users": ["UME"], "language": "ko", "lead": "기획자", "log_dir": str(ROOT / "logs"), "work_dir": str(ROOT / "work"), "default_cwd": str(ROOT / "work" / "default"),
-          "stream_interval_sec": 3, "summary_agents": ["연구원"], "summary_interval_sec": 1, "max_rounds": 2, "claude_bin": CLAUDE_BIN, "agents": agents, "skills_dir": str(ROOT / "skills"), "claude_projects": str(ROOT / "projects"),
+          "stream_interval_sec": 3, "summary_agents": ["연구원"], "summary_interval_sec": 1, "max_rounds": 2, "claude_bin": CLAUDE_BIN, "claude_engine": "cli", "agents": agents, "skills_dir": str(ROOT / "skills"), "claude_projects": str(ROOT / "projects"),
           "public": {"host": "agents.example.com", "team": "myteam", "aud": "AUD-1", "emails": ["Me@Example.com"], "certs_url": "http://127.0.0.1:%d/certs" % CERTS.server_port}}
 (ROOT / "skills" / "review").mkdir(parents=True)
 (ROOT / "skills" / "review" / "SKILL.md").write_text("---\nname: review\ndescription: 코드를 검토함 <b>\n---\n\n본문", encoding="utf-8")
@@ -886,7 +886,7 @@ async def live_and_stop():
     await until(lambda: engine.LIVE.get(thread, {}).get("기획자"))
     code, body, _ = await get(url + "/live")
     data = json.loads(body)
-    check("the web streams through a live updater of its own; Slack keeps its configured interval", core.live_updater is engine.live_updater and store.STREAM_INTERVAL == 3)
+    check("the web streams through a live updater of its own", core.live_updater is engine.live_updater)
     check("while a turn runs: live text, in-progress state and a stop button", code == 200 and 'class="msg live"' in data["html"] and "초안을 쓰는 중" in data["html"] and not data["working"] and data["status"] == "진행 중" and not data["need"])
     page = (await get(url))[1]
     check("a running session's tab title is the plain 에이전트 작업, in the page and in the live data", data["title"] == "에이전트 작업" and "<title>에이전트 작업</title>" in page)
@@ -1139,8 +1139,8 @@ async def steps_and_files():
     await until(idle)
     t, body, opened = by()[thread], (await get(url))[1], (await get(url + "?m=1"))[1]
     steps = t["steps"].get(1, [])
-    check("thoughts and tool calls of the turn are kept with the reply, results attached", [s["type"] for s in steps] == ["thought", "tool"] and steps[1]["name"] == "Read" and steps[1]["result"] == "파일 내용 <b>")
-    check("the steps are folded under the reply, escaped; a subagent's calls are left out", "먼저 파일을 본다" not in body and "<b>생각</b> 먼저 파일을 본다" in opened and "파일 내용 &lt;b&gt;" in opened and "Grep" not in opened)
+    check("thoughts and tool calls of the turn are kept with the reply, results attached", [s["type"] for s in steps] == ["thought", "tool", "tool"] and steps[1]["name"] == "Read" and steps[2].get("sub") and steps[1]["result"] == "파일 내용 <b>")
+    check("the steps are folded under the reply, escaped; a subagent's calls are marked", "먼저 파일을 본다" not in body and "<b>생각</b> 먼저 파일을 본다" in opened and "파일 내용 &lt;b&gt;" in opened and "↳ Grep" in opened)
     files = engine.view(thread)["files"]
     check("uploads from allowed folders are registered, others refused", [f["name"] for f in files] == ["그림.png", "page.html", "노트.md", "표.csv", "deck.pptx"] and "업로드 거부" in body and "산출물 등록 거부" in body and "id.key" in body)
     check("each file knows its kind and the reply it came with; no extra note is written for it", [f["kind"] for f in files] == ["이미지", "HTML", "Markdown", "텍스트", "파일"] and {f["entry"] for f in files} == {1} and not any(e["summary"].startswith("산출물:") for e in t["entries"]))
@@ -1527,7 +1527,7 @@ async def commands():
     data = json.loads(body)
     names = [c["name"] for c in data["commands"]]
     by_name = {c["name"]: c for c in data["commands"]}
-    check("the menu offers the workplace's own commands first, then what Claude Code lists", code == 200 and names[:12] == ["model", "effort", "compact", "clear", "stop", "usage", "btw", "agents", "plan", "assign", "cwd", "help"] and names[12:] == ["review", "plug:tool", "context"] and names.count("compact") == 1)
+    check("the menu offers the workplace's own commands first, then what Claude Code lists", code == 200 and names[:13] == ["model", "effort", "compact", "clear", "stop", "usage", "btw", "agents", "plan", "assign", "cwd", "rewind", "help"] and names[13:] == ["review", "plug:tool", "context"] and names.count("compact") == 1)
     check("/help, /assign, /cwd are offered in the menu as the workplace's own commands", all(by_name.get(n, {}).get("kind") == "명령" and by_name[n]["desc"] for n in ("help", "assign", "cwd")))
     check("descriptions come from the skill files, kinds tell them apart", by_name["review"]["desc"] == "코드를 검토함 <b>" and by_name["plug:tool"]["desc"] == "플러그인 도구" and (by_name["review"]["kind"], by_name["context"]["kind"], by_name["model"]["kind"]) == ("스킬", "Claude Code", "명령"))
     check("agents are offered for @", data["agents"] == [*NAMES, "모두"] and 'class="menu" hidden' in (await get("/?topic=general"))[1])
@@ -1944,8 +1944,6 @@ async def moving():
     home = "/t/" + quote("다른폴더") + "/" + stem
     refused = [await post(home + "/move", {"topic": t}) for t in ("다른폴더", "없는주제", "../x", "_archive")]
     check("a topic that is the same, unknown or no topic at all is refused", [c for c, _, _ in refused] == [409] * 4 and by()[thread]["channel"] == "다른폴더" and not (ROOT / "logs" / "x").exists())
-    code, body, _ = await post("/t/" + quote("연구") + "/2026-11-27_100.2/move", {"topic": "general"})
-    check("a Slack session is not moved, and the reason is given", code == 409 and "아직 Slack 쪽에 있는 세션" in body and "가져오기" in body and by()["100.2"]["channel"] == "연구")
     slow, tid = await start("TARDY 일하는 중인 세션")
     await until(lambda: "절반쯤" in engine.LIVE.get(tid, {}).get("연구원", ""))
     code, body, _ = await post(slow + "/move", {"topic": "옮길곳"})
@@ -2053,66 +2051,6 @@ async def secrets_kept():
         (here / name).write_text("x")
     offered = [name for name in ("token.json", "tokens.txt", "passwords.csv", "cookies.txt", "backup.p12", "tokenizer.py", "report.md") if engine.offer(thread, here / name, "기획자", 1)]
     check("files named like secrets are never offered as buttons", offered == ["tokenizer.py", "report.md"])
-
-
-async def importing():
-    from agent_dashboard.slack import slack_import
-    topic, other = "슬랙주제", ROOT / "work" / "other"
-    old = NOW - dt.timedelta(days=5)
-    for thread, messages in (("200.1", [("사용자", "슬랙에서 시작한 일"), ("기획자", "슬랙에서 한 답")]), ("200.2", [("사용자", "넘기는 중"), ("기획자", "맡깁니다.\n\n_→ 연구원에게 넘김_")]), ("200.3", [("사용자", "옛 일"), ("기획자", "이대로 할까요?")])):
-        log(topic, thread, *messages, hours_ago=24 if thread != "200.2" else 1)
-    for path in (ROOT / "logs" / topic).glob("*.md"):
-        os.utime(path, (time.time() - 3600, time.time() - 3600))  # not being written to right now
-    for sid, folder in (("sl-a", other), ("sl-b", ROOT / "work" / "default")):
-        (ROOT / "projects" / slack_import.slug(folder)).mkdir(parents=True, exist_ok=True)
-        (ROOT / "projects" / slack_import.slug(folder) / f"{sid}.jsonl").write_text("{}")
-    transcripts = {"200.1": [["사용자", "슬랙에서 시작한 일"], ["기획자", "슬랙에서 한 답"]], "200.2": [["사용자", "넘기는 중"], ["기획자", "맡깁니다.\n\n_→ 연구원에게 넘김_"]], "200.3": [["사용자", "옛 일"], ["기획자", "이대로 할까요?"]]}
-    slack = {"channels": {"CX": ["기획자", "연구원", "없는놈"]}, "cwd": {"CX": str(other)}, "threads": transcripts, "overrides": {"200.1": {"model": "opus"}},
-             "sessions": {"200.1|기획자": "sl-a", "200.1|연구원": "sl-b", "200.3|기획자": "sl-gone", "200.2|기획자": "sl-a"}, "cursors": {"200.1|기획자": 2, "200.1|연구원": 1, "200.3|기획자": 2, "200.2|기획자": 2}}
-    (ROOT / "state.json").write_text(json.dumps(slack, ensure_ascii=False))
-    before = (ROOT / "state.json").read_bytes()
-    url = "/t/" + quote(topic) + "/2026-11-27_200.1"
-    page = (await get(url))[1]
-    check("before it is brought in a Slack session is read-only, with the way to bring it in", 'action="' + url + '/say"' not in page and 'href="/import"' in page and (await post(url + "/say", {"text": "x"}))[0] == 404)
-    plan = (await get("/import"))[1]
-    check("the import page tells what would come and what stays, and why", "세션 2개 가져오기" in plan and "Slack에서 작업 중인 세션 1" in plan and f"작업 폴더 {other}" in plan and "에이전트 기획자 · 연구원" in plan and 'href="/import"' in (await get("/settings"))[1])
-    code, _, where = await post("/import")
-    t = by()
-    check("the sessions come in as sessions of this workplace; the one the Slack bot works on stays", code == 303 and where == "/import" and t["200.1"]["web"] and t["200.3"]["web"] and not t["200.2"]["web"] and "세션 2개를 가져옴" in (await get("/import"))[1])
-    check("a session brought in from Slack comes in as seen: no unread mark", not t["200.3"]["unread"] and f'class="it sub fresh" href="/t/{quote(topic)}/' not in (await get("/?topic=" + quote(topic)))[1])
-    check("the channel's agents and work folder become the topic's", core.members_of(topic) == ["기획자", "연구원"] and store.STATE["cwd"][topic] == str(other))
-    kept = store.STATE["sessions"]
-    check("an agent's session is kept when it ran in the topic's folder; one from elsewhere or without its file is not", kept.get("200.1|기획자") == "sl-a" and "200.1|연구원" not in kept and "200.3|기획자" not in kept and "200.2|기획자" not in kept and store.STATE["overrides"]["200.1"] == {"model": "opus"})
-    check("the Slack bot's state file is only read", (ROOT / "state.json").read_bytes() == before)
-    page = (await get(url))[1]
-    check("a session that came from Slack says so and takes input", "Slack에서 가져옴" in page and 'action="' + url + '/say"' in page and t["200.3"]["status"] == "입력 대기")
-    await post(url + "/say", {"text": "웹에서 이어서"})
-    await until(idle)
-    last = calls()[-1]
-    check("the agent goes on in its Slack session, in the same folder, reading only what is new", last["role"] == "기획자" and last["args"][last["args"].index("--resume") + 1] == "sl-a" and last["cwd"] == str(other) and last["prompt"] == "[사용자] 웹에서 이어서" and last["args"][last["args"].index("--model") + 1] == "opus")
-    await post(url + "/say", {"text": "@연구원 처음부터 봐 줘"})
-    await until(idle)
-    last = [c for c in calls() if c["role"] == "연구원"][-1]
-    check("an agent whose session could not be kept starts anew and is handed the talk so far", last["role"] == "연구원" and "--resume" not in last["args"] and "슬랙에서 시작한 일" in last["prompt"] and "웹에서 이어서" in last["prompt"])
-    slack["threads"]["200.1"].append(["사용자", "슬랙에서 더 쓴 말"])
-    slack["threads"]["200.3"].append(["기획자", "슬랙에서 더 한 답"])
-    (ROOT / "state.json").write_text(json.dumps(slack, ensure_ascii=False))
-    log(topic, "200.3", ("기획자", "슬랙에서 더 한 답"), hours_ago=2)
-    for path in (ROOT / "logs" / topic).glob("*.md"):
-        os.utime(path, (time.time() - 3600, time.time() - 3600))
-    again = await slack_import.run()
-    texts = [text for _, text in store.STATE["threads"]["200.1"]]
-    check("a second import never overwrites a session gone on with here, and refreshes one left untouched", "웹에서 이어서" in texts and "슬랙에서 더 쓴 말" not in texts and store.STATE["threads"]["200.3"][-1] == ["기획자", "슬랙에서 더 한 답"] and again["topics"][topic] == {"가져옴": 1, "웹에서 이미 이어 쓴 세션": 1, "Slack에서 작업 중인 세션": 1})
-    await post("/topic", {"name": "가져온뒤"})
-    code, _, where = await post("/t/" + quote(topic) + "/2026-11-27_200.3/move", {"topic": "가져온뒤"})
-    check("a session brought in can be moved like any other", code == 303 and by()["200.3"]["channel"] == "가져온뒤" and (await get(where))[0] == 200)
-    code, body, _ = await post("/t/" + quote(topic) + "/2026-11-27_200.2/move", {"topic": "가져온뒤"})
-    check("the one still with the Slack bot cannot, and the reason is given", code == 409 and "먼저 가져올 것" in body)
-    check("the topic's ids are matched by the bot's journal when there is one", slack_import.channel_topics({"channels": {"CA": [], "CB": []}, "cwd": {}, "sessions": {}}, {"1.0": ("가", None), "2.0": ("나", None)}, {("CA", "2.0"), ("CB", "1.0"), ("CA", "9.9")}) == {"CA": "나", "CB": "가"})
-    (ROOT / "state.json").write_text(SLACK_STATE)
-    for name in (topic, "가져온뒤"):
-        await post("/c/" + quote(name) + "/delete", {"confirm": name})
-    check("a topic whose sessions were all brought in or are idle can be removed", "가져온뒤" not in engine.topics())
 
 
 async def renaming():
@@ -2254,8 +2192,6 @@ async def topics():
     check("deleting a topic removes its sessions' version copies and no other session's", not gone_dir.exists() and kept_dir.is_dir())
     kept = list((ROOT / "logs" / "_archive").glob("새주제-1_*/*.md"))
     check("deleting moves the logs to the archive and keeps the files", code == 303 and where == "/" and "새주제-1" not in engine.topics() and len(kept) == 2)
-    code, body, _ = await post("/c/general/delete", {"confirm": "general"})
-    check("a topic the Slack bot wrote to lately is not deleted", "Slack에서 최근" in body and "general" in engine.topics() and "Slack에서 시작한 세션" in (await get("/c/general"))[1])
     index = (await get("/"))[1]
     check("the deleted topic and the archive folder are not listed", thread not in index and "_archive" not in index and (await get(url))[0] == 404 and (await get(page))[0] == 404)
     check("settings and sessions of the deleted topic are forgotten", "새주제-1" not in store.STATE["cwd"] and thread not in engine.G["threads"])
@@ -2742,9 +2678,9 @@ async def usage_corner():
     side = home.split('<div class="main">')[0]
     check("the bottom of the sidebar has one plain settings link: no menu in between", side.count('href="/settings"') == 1 and "<details class=\"settings" not in home and 'id="theme"' not in side and 'href="/skills"' not in side)
     shown = (await get("/settings"))[1].split('<div class="main">', 1)[1]
-    check("the settings page holds roles, skills and the Slack import as tabs, with notifications and the colour theme in its body",
-          all(f'href="{p}"' in shown for p in ("/settings", "/roles", "/skills", "/import")) and 'id="push"' in shown and 'id="theme"' in shown)
-    for path in ("/roles", "/skills", "/import"):
+    check("the settings page holds roles and skills as tabs, with notifications and the colour theme in its body",
+          all(f'href="{p}"' in shown for p in ("/settings", "/roles", "/skills")) and 'href="/import"' not in shown and 'id="push"' in shown and 'id="theme"' in shown)
+    for path in ("/roles", "/skills"):
         main = (await get(path))[1].split('<div class="main">', 1)[1]
         check(f"{path} keeps the settings tabs, itself marked", f'<a class="tab on" href="{path}">' in main and 'href="/settings"' in main)
     inside = shown
@@ -2874,6 +2810,15 @@ async def summaries():
     check("a block drawn again with a newer summary still shows three lines", "요약3" in again and "한 일2" in again and "한 일3" not in again)
     lines = lambda n: 'class="body sum">' in (b := html_pages.agent_at_work({"running": {}}, {"summary": {"연구원": "\n".join(f"- 줄{i}" for i in range(1, n + 1))}}, "연구원", "")) and [i for i in range(1, 6) if f"줄{i}" in b]
     check("a summary of two or three lines shows them all; of five, the first three", lines(2) == [1, 2] and lines(3) == [1, 2, 3] and lines(5) == [1, 2, 3])
+    todo = {"name": "TodoWrite", "input": json.dumps({"todos": [{"content": "첫째", "status": "completed"}, {"content": "둘째", "status": "in_progress"}, {"content": "셋째", "status": "pending"}]})}
+    todo_html = html_pages.steps_html([todo])
+    check("a TodoWrite step is a checklist with a mark per status", todo_html.count("<li") == 3 and "☑ 첫째" in todo_html and "▶ 둘째" in todo_html and "☐ 셋째" in todo_html and "<details" not in todo_html)
+    check("a TodoWrite step with no readable list stays a folded step", "<details" in html_pages.steps_html([{"name": "TodoWrite", "input": "{broken"}]))
+    sub_event = {"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": [{"type": "thinking", "thinking": "x"}, {"type": "tool_use", "id": "t2", "name": "Grep", "input": {"pattern": "a"}}]}}
+    sub_steps = engine.steps_of(sub_event)
+    check("a subagent's tool call is a step marked sub, its thought is left out", [(i["type"], i.get("sub")) for i in sub_steps] == [("tool", True)])
+    check("a subagent step is drawn with an arrow", "↳ Grep" in html_pages.steps_html(sub_steps))
+    check("a main agent step is not marked sub", not engine.steps_of({**sub_event, "parent_tool_use_id": None})[-1].get("sub"))
     check("each call gets the summary before it and only the newer steps", "요약1" in retried and "원문단계" not in retried)
     await until(idle, 15)
     t = by()[thread]
@@ -3149,7 +3094,7 @@ async def main():
     control_lines()
     tail_lines()
     work_clock()
-    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, file_versions, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, importing, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
+    for part in (pages, refusals, conversation, live_and_stop, summaries, live_answer, lead_in_talk, reply_digests, auto_titles, cards, steps_and_files, file_versions, options, interrupting, made_files, ordering, commands, favourites, branching, editing, editing_edges, ask_while_running, repeated_question, state_race, queue_first, held_after_error, compact_while_working, compact_then_interrupt, no_obvious_hints, moving, public_door, push_public_door, secrets_kept, renaming, twins, managing, topics, topic_memory, topic_learning, topic_learning_races, push_routes, push_changes, push_clears_seen, push_wiring, unread_marks, sidebar_groups, usage_corner, approval_tokens):
         await part()
     check("listens on the given address only", server.server_address[0] == "127.0.0.1")
     check("the Slack bot's state file is untouched", (ROOT / "state.json").read_text() == SLACK_STATE)
